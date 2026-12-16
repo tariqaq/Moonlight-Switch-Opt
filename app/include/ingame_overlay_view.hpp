@@ -39,7 +39,7 @@ class LogoutTab : public brls::Box {
     BRLS_BIND(brls::DetailCell, terminateButton, "terminate");
 };
 
-// MARK: - Debug Tab
+// MARK: - Options Tab
 class OptionsTab : public brls::Box {
   public:
     explicit OptionsTab(StreamingView* streamView);
@@ -68,11 +68,12 @@ class OptionsTab : public brls::Box {
     BRLS_BIND(brls::Header, mouseScrollHeader, "mouse_scroll_header");
     BRLS_BIND(brls::Slider, mouseScrollSlider, "mouse_scroll_slider");
     BRLS_BIND(brls::Header, imageAdjustmentsHeader, "image_adjustments_header");
-    BRLS_BIND(BooleanSliderCell, ditheringButton, "dithering");
-    BRLS_BIND(BooleanSliderCell, rcasButton, "rcas");
-    BRLS_BIND(brls::SelectorCell, debugButton, "debug");
-    BRLS_BIND(brls::SelectorCell, powerProfileButton, "power_profile");
+    BRLS_BIND(brls::SelectorCell, clarityModeButton, "clarity_mode");
+    BRLS_BIND(brls::Header, sharpnessHeader, "sharpness_header");
+    BRLS_BIND(brls::Slider, sharpnessSlider, "sharpness_slider");
+    BRLS_BIND(BooleanSliderCell, debandingButton, "debanding");
     BRLS_BIND(brls::BooleanCell, upscalingButton, "upscaling");
-    BRLS_BIND(brls::SelectorCell, upscalingModeButton, "upscaling_mode");
+    BRLS_BIND(brls::SelectorCell, framePacingModeButton, "frame_pacing_mode");
+    BRLS_BIND(brls::SelectorCell, debugButton, "debug");
     BRLS_BIND(brls::BooleanCell, onscreenLogButton, "onscreen_log");
 };

@@ -5,22 +5,17 @@
 //  Created by XITRIX on 26.05.2021.
 //
 
-#ifdef PLATFORM_SWITCH
 #include <borealis/platforms/switch/switch_input.hpp>
-#endif
 
 #include "settings_tab.hpp"
-#include "Settings.hpp"
 #include "MouseScrollSettings.hpp"
+#include "Settings.hpp"
 #include "SystemButtonSettings.hpp"
-#include "helper.hpp"
 #include "button_selecting_dialog.hpp"
-#include "mapping_layout_editor.hpp"
 #include "halfcon_mapping_view.hpp"
-#include "UpscalingSupport.hpp"
-#ifdef __SWITCH2__
-#include "Switch2VideoDecoder.hpp"
-#endif
+#include "helper.hpp"
+#include "mapping_layout_editor.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -49,11 +44,11 @@ void updateStrengthControl(BooleanSliderCell* cell,
     cell->setValueText(enabled ? detailText : "");
 }
 
-float sliderProgressToDitheringStrength(float progress) {
+float sliderProgressToDebandingStrength(float progress) {
     return static_cast<float>(int(progress * 9.0f + 0.5f) + 1);
 }
 
-float ditheringStrengthToSliderProgress(float strength) {
+float debandingStrengthToSliderProgress(float strength) {
     if (strength < 1.0f)
         strength = 1.0f;
     else if (strength > 10.0f)
@@ -62,44 +57,14 @@ float ditheringStrengthToSliderProgress(float strength) {
     return (strength - 1.0f) / 9.0f;
 }
 
-std::string getDitheringStrengthText(float strength) {
+std::string getDebandingStrengthText(float strength) {
     return std::to_string(int(strength));
 }
 
-std::string getRcasStrengthText(float strength) {
-    return std::to_string(int(strength * 100.0f)) + "%";
+std::string getSharpnessText(float strength) {
+    return std::to_string(int(strength * 100.0f + 0.5f)) + "%";
 }
-
-#ifdef __SWITCH2__
-int codecFormats(VideoCodec codec) {
-    switch (codec) {
-    case H265:
-        return VIDEO_FORMAT_MASK_H265;
-    case AV1:
-        return VIDEO_FORMAT_MASK_AV1;
-    default:
-        return VIDEO_FORMAT_MASK_H264;
-    }
-}
-#endif
-}
-
-#if defined(__SWITCH__)
-std::vector<std::string> audio_backends {
-    "Audren",
-};
-#elif defined(__SDL2__) || defined(__SDL3__)
-std::vector<std::string> audio_backends {
-#if defined(__SDL3__)
-    "SDL3",
-#else
-    "SDL2",
-#endif
-};
-#else
-std::vector<std::string> audio_backends;
-#endif
-
+} // namespace
 
 SettingsTab::SettingsTab() {
     // Inflate the tab from the XML file
@@ -110,14 +75,9 @@ SettingsTab::SettingsTab() {
         "360p",
         "480p",
         "540p",
-        "720p",
-        "1080p",
-#if !defined(__PSV__)
-        "1440p",
-#endif
-#ifdef __SWITCH2__
-        "2160p (4K)",
-#endif
+        "720p (1280x720)",
+        "900p (1600x900)",
+        "1080p (1920x1080)",
     };
     resolution->setText("settings/resolution"_i18n);
     resolution->setData(resolutions);
@@ -127,21 +87,15 @@ SettingsTab::SettingsTab() {
         GET_SETTINGS(resolution, 480, 2);
         GET_SETTINGS(resolution, 540, 3);
         GET_SETTINGS(resolution, 720, 4);
-        GET_SETTINGS(resolution, 1080, 5);
-#if !defined(__PSV__)
-        GET_SETTINGS(resolution, 1440, 6);
-#endif
-#ifdef __SWITCH2__
-        GET_SETTINGS(resolution, 2160, 7);
-#endif
-        DEFAULT;
+        GET_SETTINGS(resolution, 900, 5);
+        GET_SETTINGS(resolution, 1080, 6);
+        default:
+            resolution->setSelection(4);
+            break;
     }
 
     std::vector<std::string> nativeResolutionScales = {
-        "0.5x", "0.75x", "1.0x",
-#if !defined(__PSV__)
-        "2.0x",
-#endif
+        "0.5x", "0.75x", "1.0x", "2.0x",
     };
     resolutionScale->setText("settings/resolution_scale"_i18n);
     resolutionScale->setData(nativeResolutionScales);
@@ -149,9 +103,7 @@ SettingsTab::SettingsTab() {
         GET_SETTINGS(resolutionScale, 50, 0);
         GET_SETTINGS(resolutionScale, 75, 1);
         GET_SETTINGS(resolutionScale, 100, 2);
-#if !defined(__PSV__)
         GET_SETTINGS(resolutionScale, 200, 3);
-#endif
         default:
             resolutionScale->setSelection(2);
             break;
@@ -161,84 +113,62 @@ SettingsTab::SettingsTab() {
             SET_SETTING(0, set_native_resolution_scale(50));
             SET_SETTING(1, set_native_resolution_scale(75));
             SET_SETTING(2, set_native_resolution_scale(100));
-#if !defined(__PSV__)
             SET_SETTING(3, set_native_resolution_scale(200));
-#endif
             DEFAULT;
         }
     });
 
-#ifdef SUPPORT_UPSCALING
-    if (!isVideoUpscalingSupported()) {
-        imageAdjustmentsHeader->removeFromSuperView(true);
-        dithering->removeFromSuperView(true);
-        upscaling->removeFromSuperView(true);
-        upscalingMode->removeFromSuperView(true);
-        rcas->removeFromSuperView(true);
-    } else {
-        auto updateDitheringControls = [this](bool enabled) {
-            updateStrengthControl(dithering, enabled,
-                                  getDitheringStrengthText(
-                                      Settings::instance().dithering_strength()));
-        };
-        auto updateRcasControls = [this](bool enabled) {
-            updateStrengthControl(rcas, enabled,
-                                  getRcasStrengthText(
-                                      Settings::instance().rcas_strength()));
-        };
+    auto updateSharpnessVisibility = [this](ClarityMode mode) {
+        const auto visibility =
+            mode == ClarityMode::OFF ? brls::Visibility::GONE
+                                     : brls::Visibility::VISIBLE;
+        sharpnessHeader->setVisibility(visibility);
+        sharpnessSlider->setVisibility(visibility);
+    };
 
-        dithering->init("settings/dithering"_i18n, Settings::instance().dithering(),
-                        [updateDitheringControls](bool value) {
-                            Settings::instance().set_dithering(value);
-                            updateDitheringControls(value);
-                        });
-        const float ditheringStrength = Settings::instance().dithering_strength();
-        dithering->getProgressEvent()->subscribe([this](float value) {
-            const float strength = sliderProgressToDitheringStrength(value);
-            Settings::instance().set_dithering_strength(strength);
-            updateStrengthControl(dithering,
-                                  Settings::instance().dithering(),
-                                  getDitheringStrengthText(strength));
+    clarityMode->init(
+        "settings/clarity_mode"_i18n,
+        {"hints/off"_i18n, "settings/clarity_balanced"_i18n,
+         "settings/clarity_crisp"_i18n},
+        static_cast<int>(Settings::instance().clarity_mode()),
+        [updateSharpnessVisibility](int selected) {
+            const auto mode = static_cast<ClarityMode>(selected);
+            Settings::instance().set_clarity_mode(mode);
+            updateSharpnessVisibility(mode);
         });
-        dithering->setProgress(
-            ditheringStrengthToSliderProgress(ditheringStrength));
-        updateDitheringControls(Settings::instance().dithering());
 
-#if defined(PLATFORM_APPLE) && !defined(PLATFORM_TVOS)
-        upscaling->removeFromSuperView(true);
-        upscalingMode->init(
-            "settings/upscaling"_i18n,
-            {"hints/off"_i18n, "MetalFX", "FSR1"},
-            (int)Settings::instance().upscaling_mode(),
-            [](int value) { Settings::instance().set_upscaling_mode((UpscalingMode)value); });
-#else
-        upscalingMode->removeFromSuperView(true);
-        upscaling->init("settings/upscaling"_i18n, Settings::instance().upscaling(),
-                        [](bool value) { Settings::instance().set_upscaling(value); });
-#endif
-        rcas->init("settings/rcas_sharpening"_i18n, Settings::instance().rcas(),
-                   [updateRcasControls](bool value) {
-                       Settings::instance().set_rcas(value);
-                       updateRcasControls(value);
-                   });
+    const float sharpnessValue = Settings::instance().sharpness();
+    sharpnessHeader->setSubtitle(getSharpnessText(sharpnessValue));
+    sharpnessSlider->getProgressEvent()->subscribe([this](float value) {
+        Settings::instance().set_sharpness(value);
+        sharpnessHeader->setSubtitle(getSharpnessText(value));
+    });
+    sharpnessSlider->setProgress(sharpnessValue);
+    updateSharpnessVisibility(Settings::instance().clarity_mode());
 
-        const float rcasStrength = Settings::instance().rcas_strength();
-        rcas->getProgressEvent()->subscribe([this](float value) {
-            Settings::instance().set_rcas_strength(value);
-            updateStrengthControl(rcas,
-                                  Settings::instance().rcas(),
-                                  getRcasStrengthText(value));
-        });
-        rcas->setProgress(rcasStrength);
-        updateRcasControls(Settings::instance().rcas());
-    }
-#else
-    imageAdjustmentsHeader->removeFromSuperView(true);
-    dithering->removeFromSuperView(true);
-    upscaling->removeFromSuperView(true);
-    upscalingMode->removeFromSuperView(true);
-    rcas->removeFromSuperView(true);
-#endif
+    auto updateDebandingControls = [this](bool enabled) {
+        updateStrengthControl(
+            debanding, enabled,
+            getDebandingStrengthText(Settings::instance().debanding_strength()));
+    };
+
+    debanding->init("settings/debanding"_i18n, Settings::instance().debanding(),
+                    [updateDebandingControls](bool value) {
+                        Settings::instance().set_debanding(value);
+                        updateDebandingControls(value);
+                    });
+    const float debandingStrength = Settings::instance().debanding_strength();
+    debanding->getProgressEvent()->subscribe([this](float value) {
+        const float strength = sliderProgressToDebandingStrength(value);
+        Settings::instance().set_debanding_strength(strength);
+        updateStrengthControl(debanding, Settings::instance().debanding(),
+                              getDebandingStrengthText(strength));
+    });
+    debanding->setProgress(debandingStrengthToSliderProgress(debandingStrength));
+    updateDebandingControls(Settings::instance().debanding());
+
+    upscaling->init("settings/upscaling"_i18n, Settings::instance().upscaling(),
+                    [](bool value) { Settings::instance().set_upscaling(value); });
 
     auto updateNativeResolutionScaleVisibility = [this]() {
         resolutionScale->setVisibility(
@@ -247,185 +177,71 @@ SettingsTab::SettingsTab() {
     };
     updateNativeResolutionScaleVisibility();
 
-    resolution->getEvent()->subscribe([this, updateNativeResolutionScaleVisibility](int selected) {
+    resolution->getEvent()->subscribe([updateNativeResolutionScaleVisibility](int selected) {
         switch (selected) {
             SET_SETTING(0, set_resolution(-1));
             SET_SETTING(1, set_resolution(360));
             SET_SETTING(2, set_resolution(480));
             SET_SETTING(3, set_resolution(540));
             SET_SETTING(4, set_resolution(720));
-            SET_SETTING(5, set_resolution(1080));
-#if !defined(__PSV__)
-            SET_SETTING(6, set_resolution(1440));
-#endif
-#ifdef __SWITCH2__
-            SET_SETTING(7, set_resolution(2160));
-#endif
+            SET_SETTING(5, set_resolution(900));
+            SET_SETTING(6, set_resolution(1080));
             DEFAULT;
         }
         updateNativeResolutionScaleVisibility();
     });
 
-#if defined(__PSV__)
-    std::vector<std::string> fpss = {
-        "24",
-        "30",
-        "40",
-        "50",
-        "60",
-    };
-#else
     std::vector<std::string> fpss = {
         "30",
         "40",
         "60",
-        "120",
     };
-#endif
     fps->setText("settings/fps"_i18n);
     fps->setData(fpss);
     switch (Settings::instance().fps()) {
-#if defined(__PSV__)
-        GET_SETTINGS(fps, 24, 0);
-        GET_SETTINGS(fps, 30, 1);
-        GET_SETTINGS(fps, 40, 2);
-        GET_SETTINGS(fps, 50, 3);
-        GET_SETTINGS(fps, 60, 4);
-#else
         GET_SETTINGS(fps, 30, 0);
         GET_SETTINGS(fps, 40, 1);
         GET_SETTINGS(fps, 60, 2);
-        GET_SETTINGS(fps, 120, 3);
-#endif
-        DEFAULT;
+        default:
+            fps->setSelection(2);
+            break;
     }
     fps->getEvent()->subscribe([](int selected) {
         switch (selected) {
-#if defined(__PSV__)
-            SET_SETTING(0, set_fps(24));
-            SET_SETTING(1, set_fps(30));
-            SET_SETTING(2, set_fps(40));
-            SET_SETTING(3, set_fps(50));
-            SET_SETTING(4, set_fps(60));
-#else
             SET_SETTING(0, set_fps(30));
             SET_SETTING(1, set_fps(40));
             SET_SETTING(2, set_fps(60));
-            SET_SETTING(3, set_fps(120));
-#endif
             DEFAULT;
         }
     });
 
-    std::vector<std::string> decoders = {"settings/zero_threads"_i18n, "2", "3",
-                                         "4"};
-    decoder->setText("settings/decoder_threads"_i18n);
-    decoder->setData(decoders);
-    switch (Settings::instance().decoder_threads()) {
-        GET_SETTINGS(decoder, 0, 0);
-        GET_SETTINGS(decoder, 2, 1);
-        GET_SETTINGS(decoder, 3, 2);
-        GET_SETTINGS(decoder, 4, 3);
-        DEFAULT;
-    }
-    decoder->getEvent()->subscribe([](int selected) {
-        switch (selected) {
-            SET_SETTING(0, set_decoder_threads(0));
-            SET_SETTING(1, set_decoder_threads(2));
-            SET_SETTING(2, set_decoder_threads(3));
-            SET_SETTING(3, set_decoder_threads(4));
-            DEFAULT;
-        }
-    });
-
-#ifdef __SWITCH2__
-    // Offer the codecs the decoder takes, in hardware or through FFmpeg.
-    std::vector<VideoCodec> supportedCodecs;
-    for (VideoCodec candidate : {H264, H265, AV1}) {
-        if (codecFormats(candidate) & (Switch2VideoDecoder::hardwareFormats() |
-                                       Switch2VideoDecoder::softwareFormats()))
-            supportedCodecs.push_back(candidate);
-    }
-#else
+    // HEVC is the primary recommended codec on Switch 1 NVDEC.
     std::vector<VideoCodec> supportedCodecs = {
-        H264,
-#if !defined(__PSV__)
         H265,
-#endif
+        H264,
     };
-#endif
-
     std::vector<std::string> supportedCodecNames;
-    for (int i = 0; i < supportedCodecs.size(); i++) {
-        std::string name = getVideoCodecName(supportedCodecs[i]);
-#ifdef __SWITCH2__
-        if (!(codecFormats(supportedCodecs[i]) & Switch2VideoDecoder::hardwareFormats()))
-            name += " (software)";
-#endif
-        supportedCodecNames.push_back(name);
+    for (VideoCodec candidate : supportedCodecs) {
+        supportedCodecNames.push_back(getVideoCodecName(candidate));
     }
 
-    auto it = find(supportedCodecs.begin(), supportedCodecs.end(), Settings::instance().video_codec());
+    auto it = std::find(supportedCodecs.begin(), supportedCodecs.end(),
+                        Settings::instance().video_codec());
+    int selectedCodec =
+        it != supportedCodecs.end() ? static_cast<int>(it - supportedCodecs.begin()) : 0;
 
-    int selected = 0;
-    if (it != supportedCodecs.end()) {
-        int index = it - supportedCodecs.begin();
-        selected = index;
-    }
+    codec->init("settings/video_codec"_i18n, supportedCodecNames, selectedCodec,
+                [supportedCodecs](int selected) {
+                    Settings::instance().set_video_codec(supportedCodecs[selected]);
+                });
 
-    codec->init("settings/video_codec"_i18n, supportedCodecNames, selected,
-        [this, supportedCodecs](int selected)
-        {
-            Settings::instance().set_video_codec(supportedCodecs[selected]);
-#ifdef __SWITCH2__
-            updateHwDecoding(supportedCodecs[selected]);
-#endif
-        });
-
-    requestHdr->init("settings/request_hdr"_i18n, Settings::instance().request_hdr(),
-                     [](bool value) { Settings::instance().set_request_hdr(value); });
-
- #ifndef SUPPORT_HDR
-    requestHdr->removeFromSuperView(true);
- #endif
-
-    hwDecoding->init("settings/use_hw_decoding"_i18n, Settings::instance().use_hw_decoding(),
-        [](bool value) { Settings::instance().set_use_hw_decoding(value); });
-
-#if defined(__SWITCH2__)
-    updateHwDecoding(supportedCodecs[selected]);
-#elif defined(__linux__) && defined(PLATFORM_DESKTOP)
-    hwDecoding->setEnabled(true);
-#else
-    hwDecoding->setEnabled(false);
-#endif
-
-#ifdef __SWITCH2__
-    powerProfile->init("settings/power"_i18n,
-                       {"settings/power_auto"_i18n, "settings/power_battery_saver"_i18n,
-                        "settings/power_performance"_i18n},
-                       (int)Settings::instance().power_profile(),
-                       [](int selected) {
-                           Settings::instance().set_power_profile((PowerProfile)selected);
-                       });
-#else
-    powerProfile->removeFromSuperView(true);
-#endif
-
-#if defined(__PSV__)
-    const float mbpsMaxLimit = 20000;
-#elif defined(PLATFORM_SWITCH)
     const float mbpsMaxLimit = 100000;
-#else
-    const float mbpsMaxLimit = 150000;
-#endif
-
     const float limitOffset = 500;
     const float limit = mbpsMaxLimit - limitOffset;
 
     float progress = (Settings::instance().bitrate() - limitOffset) / limit;
-    slider->getProgressEvent()->subscribe([this, limitOffset, limit](float progress) {
-        int bitrate = progress * limit + limitOffset;
+    slider->getProgressEvent()->subscribe([this, limitOffset, limit](float value) {
+        int bitrate = static_cast<int>(value * limit + limitOffset);
         float fbitrate = bitrate / 1000.0f;
         std::stringstream stream;
         stream << std::fixed << std::setprecision(1) << fbitrate;
@@ -434,22 +250,26 @@ SettingsTab::SettingsTab() {
     });
     slider->setProgress(progress);
 
-#if defined(__SWITCH__)
-    audioBackend->init("settings/audio_backend"_i18n, audio_backends, 0,
-                       [](int) { Settings::instance().set_audio_backend(AUDREN); });
-#elif defined(__SDL2__) || defined(__SDL3__)
-    audioBackend->init("settings/audio_backend"_i18n, audio_backends, Settings::instance().audio_backend(),
-                       [](int selected) { Settings::instance().set_audio_backend((AudioBackend)selected); });
-#else
-    audioBackend->removeFromSuperView(true);
-#endif
+    framePacingMode->init(
+        "settings/frame_pacing_mode"_i18n,
+        {"settings/frame_pacing_low_latency"_i18n,
+         "settings/frame_pacing_smooth"_i18n},
+        static_cast<int>(Settings::instance().frame_pacing_mode()),
+        [](int selected) {
+            Settings::instance().set_frame_pacing_mode(
+                static_cast<FramePacingMode>(selected));
+        });
+
+    streamEncryption->init(
+        "settings/stream_encryption"_i18n,
+        Settings::instance().stream_encryption(),
+        [](bool value) { Settings::instance().set_stream_encryption(value); });
 
     optimal->init("settings/usops"_i18n, Settings::instance().sops(),
                   [](bool value) { Settings::instance().set_sops(value); });
 
-    pcAudio->init(
-        "settings/paop"_i18n, Settings::instance().play_audio(),
-        [](bool value) { Settings::instance().set_play_audio(value); });
+    pcAudio->init("settings/paop"_i18n, Settings::instance().play_audio(),
+                  [](bool value) { Settings::instance().set_play_audio(value); });
 
     swapUi->init("settings/swap_ui"_i18n, Settings::instance().swap_ui_keys(),
                  [](bool value) {
@@ -462,31 +282,26 @@ SettingsTab::SettingsTab() {
                  });
 
     std::vector<std::string> layouts;
-    for (KeyMappingLayout layout : *Settings::instance().get_mapping_laouts())
+    for (const KeyMappingLayout& layout : *Settings::instance().get_mapping_laouts())
         layouts.push_back(layout.title);
     layouts.push_back("settings/keys_mapping_create_new"_i18n);
 
     swapGame->setText("settings/keys_mapping_title"_i18n);
-#ifdef __SWITCH__
     halfconMapping->setText("halfcon/title"_i18n);
-    halfconMapping->registerClickAction(
-        [this](View*)
-        {
-            this->present(new HalfConMappingView());
-            return true;
-        });
-#else
-    halfconMapping->setVisibility(Visibility::GONE);
-#endif
+    halfconMapping->registerClickAction([this](View*) {
+        this->present(new HalfConMappingView());
+        return true;
+    });
     swapGame->setDetailTextColor(Application::getTheme()["brls/list/listItem_value_color"]);
     swapGame->setDetailText(layouts[Settings::instance().get_current_mapping_layout()]);
 
     swapGame->registerClickAction([this](View* view) {
+        (void)view;
         auto layouts = *Settings::instance().get_mapping_laouts();
         int current = Settings::instance().get_current_mapping_layout();
 
         std::vector<std::string> layoutTexts;
-        for (KeyMappingLayout layout : layouts)
+        for (const KeyMappingLayout& layout : layouts)
             layoutTexts.push_back(layout.title);
         layoutTexts.push_back("settings/keys_mapping_create_new"_i18n);
 
@@ -494,30 +309,27 @@ SettingsTab::SettingsTab() {
             swapGame->title->getFullText(), layoutTexts,
             [this, layoutTexts](int selected) {
                 if (selected <
-                    Settings::instance().get_mapping_laouts()->size()) {
+                    static_cast<int>(Settings::instance().get_mapping_laouts()->size())) {
                     Settings::instance().set_current_mapping_layout(selected);
                     swapGame->setDetailText(layoutTexts[selected]);
                 }
             },
             Settings::instance().get_current_mapping_layout(),
             [this](int selected) {
-                if (Settings::instance().get_mapping_laouts()->size() ==
+                if (static_cast<int>(Settings::instance().get_mapping_laouts()->size()) ==
                     selected) {
                     KeyMappingLayout layout;
                     layout.title = "settings/keys_mapping_new_title"_i18n;
                     layout.editable = true;
-                    Settings::instance().get_mapping_laouts()->push_back(
-                        layout);
+                    Settings::instance().get_mapping_laouts()->push_back(layout);
                     Settings::instance().set_current_mapping_layout(selected);
                     swapGame->setDetailText(layout.title);
 
-                    // Show layout editor View
                     MappingLayoutEditor* editor =
                         new MappingLayoutEditor(selected, [this] {
                             auto currentLayout =
                                 Settings::instance().get_mapping_laouts()->at(
-                                    Settings::instance()
-                                        .get_current_mapping_layout());
+                                    Settings::instance().get_current_mapping_layout());
                             this->swapGame->setDetailText(currentLayout.title);
                         });
                     this->present(editor);
@@ -525,48 +337,45 @@ SettingsTab::SettingsTab() {
             });
 
         dropdown->registerAction(
-            "common/edit"_i18n, BUTTON_Y, [this, dropdown](View* view) {
+            "common/edit"_i18n, BUTTON_Y, [this, dropdown](View* v) {
+                (void)v;
                 Application::popActivity(
                     brls::TransitionAnimation::FADE, [this, dropdown]() {
                         RecyclerCell* cell = dynamic_cast<RecyclerCell*>(
                             dropdown->getDefaultFocus());
                         if (cell) {
-                            // Show layout editor View
                             int index = cell->getIndexPath().row;
                             MappingLayoutEditor* editor =
                                 new MappingLayoutEditor(index, [this] {
                                     auto currentLayout =
                                         Settings::instance()
                                             .get_mapping_laouts()
-                                            ->at(
-                                                Settings::instance()
-                                                    .get_current_mapping_layout());
-                                    this->swapGame->setDetailText(
-                                        currentLayout.title);
+                                            ->at(Settings::instance()
+                                                     .get_current_mapping_layout());
+                                    this->swapGame->setDetailText(currentLayout.title);
                                 });
                             this->present(editor);
                         }
                     });
                 return true;
             });
-        dropdown->setActionAvailable(BUTTON_Y, current < layouts.size() &&
-                                                   layouts[current].editable);
+        dropdown->setActionAvailable(
+            BUTTON_Y, current < static_cast<int>(layouts.size()) &&
+                          layouts[current].editable);
 
         dropdown->getCellFocusDidChangeEvent()->subscribe(
             [dropdown](RecyclerCell* cell) {
-                auto layouts = Settings::instance().get_mapping_laouts();
+                auto layoutsPtr = Settings::instance().get_mapping_laouts();
                 int index = cell->getIndexPath().row;
-                int layoutsCount =
-                    (int)Settings::instance().get_mapping_laouts()->size();
-                dropdown->setActionAvailable(BUTTON_Y,
-                                             index < layoutsCount &&
-                                                 layouts->at(index).editable);
+                int layoutsCount = static_cast<int>(layoutsPtr->size());
+                dropdown->setActionAvailable(
+                    BUTTON_Y,
+                    index < layoutsCount && layoutsPtr->at(index).editable);
             });
 
         Application::pushActivity(new Activity(dropdown));
         return true;
     });
-
 
     deadzoneStickLeft->setText("settings/deadzone/stick_left"_i18n);
     deadzoneStickRight->setText("settings/deadzone/stick_right"_i18n);
@@ -574,14 +383,16 @@ SettingsTab::SettingsTab() {
     updateDeadZoneItems();
 
     deadzoneStickLeft->registerClickAction([this](View* view) {
+        (void)view;
         int currentValue = int(Settings::instance().get_deadzone_stick_left() * 100);
-        bool res = Application::getImeManager()->openForNumber([&](long number) {
-                                                        Settings::instance().set_deadzone_stick_left(float(number) / 100.f);
-                                                        this->updateDeadZoneItems();
-                                                    },
-                                                    "settings/deadzone/stick_left"_i18n, "settings/deadzone/input_hint"_i18n, 2,
-                                                    currentValue > 0 ? std::to_string(currentValue) : "", "",
-                                                    "", 0);
+        bool res = Application::getImeManager()->openForNumber(
+            [&](long number) {
+                Settings::instance().set_deadzone_stick_left(float(number) / 100.f);
+                this->updateDeadZoneItems();
+            },
+            "settings/deadzone/stick_left"_i18n,
+            "settings/deadzone/input_hint"_i18n, 2,
+            currentValue > 0 ? std::to_string(currentValue) : "", "", "", 0);
 
         if (!res) {
             Settings::instance().set_deadzone_stick_left(0);
@@ -592,14 +403,16 @@ SettingsTab::SettingsTab() {
     });
 
     deadzoneStickRight->registerClickAction([this](View* view) {
+        (void)view;
         int currentValue = int(Settings::instance().get_deadzone_stick_right() * 100);
-        bool res = Application::getImeManager()->openForNumber([&](long number) {
-                                                        Settings::instance().set_deadzone_stick_right(float(number) / 100.f);
-                                                        this->updateDeadZoneItems();
-                                                    },
-                                                    "settings/deadzone/stick_right"_i18n, "settings/deadzone/input_hint"_i18n, 2,
-                                                    currentValue > 0 ? std::to_string(currentValue) : "", "",
-                                                    "", 0);
+        bool res = Application::getImeManager()->openForNumber(
+            [&](long number) {
+                Settings::instance().set_deadzone_stick_right(float(number) / 100.f);
+                this->updateDeadZoneItems();
+            },
+            "settings/deadzone/stick_right"_i18n,
+            "settings/deadzone/input_hint"_i18n, 2,
+            currentValue > 0 ? std::to_string(currentValue) : "", "", "", 0);
 
         if (!res) {
             Settings::instance().set_deadzone_stick_right(0);
@@ -618,13 +431,16 @@ SettingsTab::SettingsTab() {
     });
     rumbleForceSlider->setProgress(rumbleForceProgress);
 
-    swapStickToDpad->init("settings/swap_stick_to_dpad"_i18n, Settings::instance().swap_joycon_stick_to_dpad(),
-                          [](bool value) { Settings::instance().set_swap_joycon_stick_to_dpad(value); });
+    swapStickToDpad->init(
+        "settings/swap_stick_to_dpad"_i18n,
+        Settings::instance().swap_joycon_stick_to_dpad(),
+        [](bool value) { Settings::instance().set_swap_joycon_stick_to_dpad(value); });
 
     guideKeyButtons->setText("settings/guide_key_buttons"_i18n);
     setupButtonsSelectorCell(guideKeyButtons,
                              Settings::instance().guide_key_options().buttons);
     guideKeyButtons->registerClickAction([this](View* view) {
+        (void)view;
         ButtonSelectingDialog* dialog = ButtonSelectingDialog::create(
             "settings/guide_key_setup_message"_i18n, [this](auto buttons) {
                 auto options = Settings::instance().guide_key_options();
@@ -637,54 +453,55 @@ SettingsTab::SettingsTab() {
         return true;
     });
 
-#ifndef PLATFORM_SWITCH
-    guideBySystemButton->removeFromSuperView();
-    overlayBySystemButton->removeFromSuperView();
-#else
     guideBySystemButton->init(
         "settings/use_system_button"_i18n,
         systemButtonOptions(),
-        (int) Settings::instance().get_guide_system_button(), [this](int value) {
-            if (value != 0 && Settings::instance().get_overlay_system_button() == (ButtonOverrideType) value) {
-                brls::sync([this, value](){
-                    showError("settings/system_button_duplication_error"_i18n, [](){});
+        (int)Settings::instance().get_guide_system_button(), [this](int value) {
+            if (value != 0 && Settings::instance().get_overlay_system_button() == (ButtonOverrideType)value) {
+                brls::sync([]() {
+                    showError("settings/system_button_duplication_error"_i18n, []() {});
                 });
-                guideBySystemButton->setSelection((int) Settings::instance().get_guide_system_button(), true);
+                guideBySystemButton->setSelection(
+                    (int)Settings::instance().get_guide_system_button(), true);
                 return;
             }
 
-            Settings::instance().set_guide_system_button((ButtonOverrideType) value);
+            Settings::instance().set_guide_system_button((ButtonOverrideType)value);
 
-            auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE ?
-                Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
+            auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE
+                             ? Application::getTheme()["brls/text_disabled"]
+                             : Application::getTheme()["brls/accent"];
             guideBySystemButton->setDetailTextColor(color);
         });
-    auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE ?
-         Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
+    auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE
+                     ? Application::getTheme()["brls/text_disabled"]
+                     : Application::getTheme()["brls/accent"];
     guideBySystemButton->setDetailTextColor(color);
 
     overlayBySystemButton->init(
         "settings/use_system_button"_i18n,
         systemButtonOptions(),
-        (int) Settings::instance().get_overlay_system_button(), [this](int value) {
-            if (value != 0 && Settings::instance().get_guide_system_button() == (ButtonOverrideType) value) {
-                brls::sync([this, value](){
-                    showError("settings/system_button_duplication_error"_i18n, [](){});
+        (int)Settings::instance().get_overlay_system_button(), [this](int value) {
+            if (value != 0 && Settings::instance().get_guide_system_button() == (ButtonOverrideType)value) {
+                brls::sync([]() {
+                    showError("settings/system_button_duplication_error"_i18n, []() {});
                 });
-                overlayBySystemButton->setSelection((int) Settings::instance().get_overlay_system_button(), true);
+                overlayBySystemButton->setSelection(
+                    (int)Settings::instance().get_overlay_system_button(), true);
                 return;
             }
 
-            Settings::instance().set_overlay_system_button((ButtonOverrideType) value);
+            Settings::instance().set_overlay_system_button((ButtonOverrideType)value);
 
-            auto color = Settings::instance().get_overlay_system_button() == ButtonOverrideType::NONE ?
-                Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
-            overlayBySystemButton->setDetailTextColor(color);
+            auto c = Settings::instance().get_overlay_system_button() == ButtonOverrideType::NONE
+                         ? Application::getTheme()["brls/text_disabled"]
+                         : Application::getTheme()["brls/accent"];
+            overlayBySystemButton->setDetailTextColor(c);
         });
-    color = Settings::instance().get_overlay_system_button() == ButtonOverrideType::NONE ?
-         Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
+    color = Settings::instance().get_overlay_system_button() == ButtonOverrideType::NONE
+                ? Application::getTheme()["brls/text_disabled"]
+                : Application::getTheme()["brls/accent"];
     overlayBySystemButton->setDetailTextColor(color);
-#endif
 
     overlayTime->init(
         "settings/overlay_time"_i18n,
@@ -699,6 +516,7 @@ SettingsTab::SettingsTab() {
     setupButtonsSelectorCell(overlayButtons,
                              Settings::instance().overlay_options().buttons);
     overlayButtons->registerClickAction([this](View* view) {
+        (void)view;
         ButtonSelectingDialog* dialog = ButtonSelectingDialog::create(
             "settings/overlay_setup_message"_i18n, [this](auto buttons) {
                 if (buttons.empty())
@@ -727,6 +545,7 @@ SettingsTab::SettingsTab() {
     setupButtonsSelectorCell(
         mouseInputButtons, Settings::instance().mouse_input_options().buttons);
     mouseInputButtons->registerClickAction([this](View* view) {
+        (void)view;
         ButtonSelectingDialog* dialog = ButtonSelectingDialog::create(
             "settings/mouse_input_setup_message"_i18n, [this](auto buttons) {
                 auto options = Settings::instance().mouse_input_options();
@@ -804,30 +623,27 @@ SettingsTab::SettingsTab() {
 
     volumeAmplification->init(
         "settings/volume_amplification"_i18n,
-        Settings::instance().get_volume_amplification(), [this](auto value) {
+        Settings::instance().get_volume_amplification(), [](auto value) {
             Settings::instance().set_volume_amplification(value);
 
             if (!value && Settings::instance().get_volume() > 100)
                 Settings::instance().set_volume(100);
         });
 
-    touchscreenMouseMode->init("settings/touchscreen_mouse_mode"_i18n,
-                               Settings::instance().touchscreen_mouse_mode(),
-                               [this](bool value) {
-                                   Settings::instance().set_touchscreen_mouse_mode(value);
-                               });
+    touchscreenMouseMode->init(
+        "settings/touchscreen_mouse_mode"_i18n,
+        Settings::instance().touchscreen_mouse_mode(),
+        [](bool value) { Settings::instance().set_touchscreen_mouse_mode(value); });
 
-    swapMouseKeys->init("settings/swap_mouse_keys"_i18n,
-                        Settings::instance().swap_mouse_keys(),
-                        [this](bool value) {
-                            Settings::instance().set_swap_mouse_keys(value);
-                        });
+    swapMouseKeys->init(
+        "settings/swap_mouse_keys"_i18n,
+        Settings::instance().swap_mouse_keys(),
+        [](bool value) { Settings::instance().set_swap_mouse_keys(value); });
 
-    swapMouseScroll->init("settings/swap_mouse_scroll"_i18n,
-                          Settings::instance().swap_mouse_scroll(),
-                          [this](bool value) {
-                              Settings::instance().set_swap_mouse_scroll(value);
-                          });
+    swapMouseScroll->init(
+        "settings/swap_mouse_scroll"_i18n,
+        Settings::instance().swap_mouse_scroll(),
+        [](bool value) { Settings::instance().set_swap_mouse_scroll(value); });
 
     float mouseProgress =
         (Settings::instance().get_mouse_speed_multiplier() / 100.0f);
@@ -836,7 +652,7 @@ SettingsTab::SettingsTab() {
         std::stringstream stream;
         stream << std::fixed << std::setprecision(1) << multiplier;
         mouseSpeedHeader->setSubtitle("x" + stream.str());
-        Settings::instance().set_mouse_speed_multiplier(value * 100);
+        Settings::instance().set_mouse_speed_multiplier(static_cast<int>(value * 100));
     });
     mouseSpeedSlider->setProgress(mouseProgress);
     setupMouseScrollSettings(mouseScrollHeader, mouseScrollSlider);
@@ -857,8 +673,7 @@ SettingsTab::SettingsTab() {
                       });
 }
 
-void SettingsTab::willAppear(bool resetState)
-{
+void SettingsTab::willAppear(bool resetState) {
     Box::willAppear(resetState);
     mouseSpeedSlider->setProgress(Settings::instance().get_mouse_speed_multiplier() / 100.0f);
     refreshMouseScrollSettings(mouseScrollSlider);
@@ -875,7 +690,7 @@ void SettingsTab::updateDeadZoneItems() {
 
     if (Settings::instance().get_deadzone_stick_right() > 0) {
         deadzoneStickRight->setDetailTextColor(Application::getTheme()["brls/list/listItem_value_color"]);
-        deadzoneStickRight->setDetailText(fmt::format("{}%", int(Settings::instance().get_deadzone_stick_right() * 100)));
+        deadzoneStickRight->setDetailText(fmt::format("{}%", int(Settings::instance().get_deadzone_stick_right() * 100.f)));
     } else {
         deadzoneStickRight->setDetailTextColor(Application::getTheme()["brls/text_disabled"]);
         deadzoneStickRight->setDetailText("hints/off"_i18n);
@@ -890,9 +705,9 @@ void SettingsTab::setupButtonsSelectorCell(
 
 std::string
 SettingsTab::getTextFromButtons(std::vector<ControllerButton> buttons) {
-    std::string buttonsText = "";
-    if (buttons.size() > 0) {
-        for (int i = 0; i < buttons.size(); i++) {
+    std::string buttonsText;
+    if (!buttons.empty()) {
+        for (size_t i = 0; i < buttons.size(); i++) {
             buttonsText += brls::Hint::getKeyIcon(buttons[i], true);
             if (i < buttons.size() - 1)
                 buttonsText += " + ";
@@ -913,11 +728,3 @@ SettingsTab::getColorFromButtons(std::vector<brls::ControllerButton> buttons) {
 SettingsTab::~SettingsTab() { Settings::instance().save(); }
 
 brls::View* SettingsTab::create() { return new SettingsTab(); }
-
-#ifdef __SWITCH2__
-void SettingsTab::updateHwDecoding(VideoCodec selectedCodec) {
-    const bool hardware = codecFormats(selectedCodec) & Switch2VideoDecoder::hardwareFormats();
-    hwDecoding->setOn(hardware);
-    hwDecoding->setEnabled(false);
-}
-#endif

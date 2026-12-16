@@ -10,29 +10,14 @@
 #include <string>
 #include <vector>
 
-#if defined(__linux) || defined(__APPLE__) || defined(__SWITCH__) || defined(__vita__)
-#define UNIX_SOCKS
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
-
-#elif defined(_WIN32)
-#define WIN32_SOCKS
-
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-
-#endif
-
-#if defined(__SWITCH__)
 #include <switch.h>
-#endif
 
-#if defined(UNIX_SOCKS) || defined(WIN32_SOCKS)
 namespace {
 constexpr unsigned short DEFAULT_SUNSHINE_PORT = 47989;
 constexpr std::array<unsigned short, 2> STATIC_WOL_PORTS = {
@@ -144,7 +129,6 @@ std::vector<std::string> wake_address_candidates(const Host& host) {
         push_unique(address);
     }
 
-#if defined(__SWITCH__)
     uint32_t ip = 0;
     uint32_t subnet_mask = 0;
     if (R_SUCCEEDED(
@@ -159,7 +143,6 @@ std::vector<std::string> wake_address_candidates(const Host& host) {
             push_unique(addressBuffer);
         }
     }
-#endif
 
     push_unique("255.255.255.255");
 
@@ -215,7 +198,6 @@ void populate_port(sockaddr_storage& address, unsigned short port) {
     }
 }
 
-#if defined(UNIX_SOCKS)
 using SocketHandle = int;
 
 bool is_invalid_socket(SocketHandle socket) { return socket == -1; }
@@ -223,17 +205,6 @@ bool is_invalid_socket(SocketHandle socket) { return socket == -1; }
 void close_socket(SocketHandle socket) { close(socket); }
 
 std::string last_socket_error_string() { return std::string(strerror(errno)); }
-#elif defined(WIN32_SOCKS)
-using SocketHandle = SOCKET;
-
-bool is_invalid_socket(SocketHandle socket) { return socket == INVALID_SOCKET; }
-
-void close_socket(SocketHandle socket) { closesocket(socket); }
-
-std::string last_socket_error_string() {
-    return "Winsock error " + std::to_string(WSAGetLastError());
-}
-#endif
 
 GSResult<bool> send_magic_packets(const Host& host, const Data& payload) {
     if (payload.is_empty()) {
@@ -285,12 +256,7 @@ GSResult<bool> send_magic_packets(const Host& host, const Data& payload) {
             if (current->ai_family == AF_INET) {
                 int broadcast = 1;
                 if (setsockopt(socketHandle, SOL_SOCKET, SO_BROADCAST,
-#if defined(WIN32_SOCKS)
-                               reinterpret_cast<const char*>(&broadcast),
-#else
-                               &broadcast,
-#endif
-                               sizeof(broadcast)) == -1) {
+                               &broadcast, sizeof(broadcast)) == -1) {
                     lastError = "Failed to enable broadcast: " +
                                 last_socket_error_string();
                     brls::Logger::warning("WakeOnLanManager: {}", lastError);
@@ -307,18 +273,10 @@ GSResult<bool> send_magic_packets(const Host& host, const Data& payload) {
 
                 const int sendResult = sendto(
                     socketHandle,
-#if defined(WIN32_SOCKS)
-                    reinterpret_cast<const char*>(payload.bytes()),
-#else
                     payload.bytes(),
-#endif
                     static_cast<int>(payload.size()), 0,
                     reinterpret_cast<sockaddr*>(&target),
-#if defined(WIN32_SOCKS)
-                    static_cast<int>(current->ai_addrlen));
-#else
                     static_cast<socklen_t>(current->ai_addrlen));
-#endif
 
                 if (sendResult >= 0) {
                     packetsSent++;
@@ -345,14 +303,9 @@ GSResult<bool> send_magic_packets(const Host& host, const Data& payload) {
     return GSResult<bool>::success(true);
 }
 }
-#endif
 
 bool WakeOnLanManager::can_wake_up_host(const Host& host) {
-#if defined(UNIX_SOCKS) || defined(WIN32_SOCKS)
     return !normalize_mac_address(host.mac).empty();
-#else
-    return false;
-#endif
 }
 
 GSResult<bool> WakeOnLanManager::wake_up_host(const Host& host) {
@@ -366,19 +319,5 @@ GSResult<bool> WakeOnLanManager::wake_up_host(const Host& host) {
         return GSResult<bool>::failure("Failed to build Wake-on-LAN payload");
     }
 
-#if defined(UNIX_SOCKS)
     return send_magic_packets(host, payload);
-#elif defined(_WIN32)
-    WSADATA data{};
-    const int startupResult = WSAStartup(MAKEWORD(2, 2), &data);
-    if (startupResult != 0) {
-        return GSResult<bool>::failure("Failed to initialize Winsock");
-    }
-
-    const auto result = send_magic_packets(host, payload);
-    WSACleanup();
-    return result;
-#endif
-
-    return GSResult<bool>::failure("Wake up host not supported...");
 }

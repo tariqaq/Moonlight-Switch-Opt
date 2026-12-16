@@ -1,8 +1,5 @@
-
-#ifdef __SWITCH__
 #include <switch.h>
 #include <borealis/platforms/switch/switch_input.hpp>
-#endif
 
 #include "InputManager.hpp"
 #include "Limelight.h"
@@ -32,15 +29,7 @@ float applyStickScrollDeadzone(float axis, float configuredDeadzone) {
     float deadzone = std::fmax(STICK_SCROLL_DEADZONE, configuredDeadzone);
     return std::fabs(axis) < deadzone ? 0.f : axis;
 }
-}
-
-float fsqrt_(float f) {
-    int i = *(int *)&f;
-    i = (i >> 1) + 0x1fbb67ae;
-    float f1 = *(float *)&i;
-    return 0.5F * (f1 + f / f1);
-
-}
+} // namespace
 
 MoonlightInputManager::MoonlightInputManager() {
     auto inputManager = brls::Application::getPlatform()->getInputManager();
@@ -52,8 +41,9 @@ MoonlightInputManager::MoonlightInputManager() {
 
             if (offset.x != 0 || offset.y != 0) {
                 float multiplier =
-                        (float) Settings::instance().get_mouse_speed_multiplier() / 100.f *
-                        1.5f + 0.5f;
+                    (float)Settings::instance().get_mouse_speed_multiplier() / 100.f *
+                        1.5f +
+                    0.5f;
 
                 if (!this->inputDropped) {
                     sendRelativeMouseMove(
@@ -87,17 +77,21 @@ MoonlightInputManager::MoonlightInputManager() {
         ->getControllerSensorStateChanged()
         ->subscribe([this](brls::SensorEvent event) {
             if (!inputEnabled) return;
-            
+
             switch (event.type) {
                 case brls::SensorEventType::ACCEL:
-                    LiSendControllerMotionEvent((uint8_t)event.controllerIndex, LI_MOTION_TYPE_ACCEL, event.data[0], event.data[1], event.data[2]);
+                    LiSendControllerMotionEvent((uint8_t)event.controllerIndex,
+                                                LI_MOTION_TYPE_ACCEL,
+                                                event.data[0], event.data[1],
+                                                event.data[2]);
                     break;
                 case brls::SensorEventType::GYRO:
                     // Convert rad/s to deg/s
-                    LiSendControllerMotionEvent((uint8_t)event.controllerIndex, LI_MOTION_TYPE_GYRO, 
-                        event.data[0] * 57.2957795f, 
-                        event.data[1] * 57.2957795f, 
-                        event.data[2] * 57.2957795f);
+                    LiSendControllerMotionEvent((uint8_t)event.controllerIndex,
+                                                LI_MOTION_TYPE_GYRO,
+                                                event.data[0] * 57.2957795f,
+                                                event.data[1] * 57.2957795f,
+                                                event.data[2] * 57.2957795f);
                     break;
             }
         });
@@ -113,9 +107,6 @@ void MoonlightInputManager::handleDesktopMouseScroll(brls::Point scroll) {
     }
     lastDesktopScrollEvent = now;
 
-    // Trackpads frequently emit a small perpendicular component. Some virtual
-    // mouse drivers quantize that component into a full wheel tick, so lock a
-    // gesture to one axis instead of forwarding diagonal jitter to the host.
     if (scroll.y != 0 &&
         (scroll.x == 0 || std::fabs(scroll.y) >= std::fabs(scroll.x))) {
         desktopScrollAxis = DesktopScrollAxis::Vertical;
@@ -132,8 +123,6 @@ void MoonlightInputManager::handleDesktopMouseScroll(brls::Point scroll) {
         pendingHorizontalScroll += scroll.x;
         pendingHorizontalScrollEvents++;
 
-        // A single isolated horizontal tick is normally diagonal jitter.
-        // Buffer it until a second tick confirms an intentional gesture.
         if (pendingHorizontalScrollEvents < 2)
             return;
 
@@ -146,18 +135,16 @@ void MoonlightInputManager::handleDesktopMouseScroll(brls::Point scroll) {
     sendMouseScroll({scroll.x, 0});
 }
 
-void MoonlightInputManager::sendMouseScroll(brls::Point scroll)
-{
+void MoonlightInputManager::sendMouseScroll(brls::Point scroll) {
     const float sensitivity = Settings::instance().get_mouse_scroll_multiplier();
-    const auto now          = std::chrono::steady_clock::now();
-    if (sensitivity != loggedScrollSensitivity)
-    {
+    const auto now = std::chrono::steady_clock::now();
+    if (sensitivity != loggedScrollSensitivity) {
         brls::Logger::info("MOUSE_SCROLL: sensitivity={:.2f}", sensitivity);
         loggedScrollSensitivity = sensitivity;
-        scrollLogInput          = { };
+        scrollLogInput = {};
         scrollLogSentX = scrollLogSentY = 0;
-        scrollLogEvents                 = 0;
-        lastScrollLog                   = now;
+        scrollLogEvents = 0;
+        lastScrollLog = now;
     }
     scrollLogInput.x += scroll.x;
     scrollLogInput.y += scroll.y;
@@ -167,22 +154,15 @@ void MoonlightInputManager::sendMouseScroll(brls::Point scroll)
     desktopScrollRemainder.x += scroll.x * MOONLIGHT_WHEEL_DELTA * sensitivity;
     desktopScrollRemainder.y += scroll.y * MOONLIGHT_WHEEL_DELTA * sensitivity;
 
-#ifdef __SWITCH2__
-    // Some host applications round every small packet to a whole wheel click.
-    // Accumulate fractional Joy-Con scrolling here so sensitivity controls rate.
-    constexpr int quantum = 120;
-#else
     constexpr int quantum = 1;
-#endif
     constexpr float minimum = (std::numeric_limits<short>::min() / quantum) * quantum;
     constexpr float maximum = (std::numeric_limits<short>::max() / quantum) * quantum;
-    const int horizontal
-        = static_cast<int>(std::clamp(std::trunc(desktopScrollRemainder.x / quantum) * quantum, minimum, maximum));
-    const int vertical
-        = static_cast<int>(std::clamp(std::trunc(desktopScrollRemainder.y / quantum) * quantum, minimum, maximum));
+    const int horizontal = static_cast<int>(
+        std::clamp(std::trunc(desktopScrollRemainder.x / quantum) * quantum, minimum, maximum));
+    const int vertical = static_cast<int>(
+        std::clamp(std::trunc(desktopScrollRemainder.y / quantum) * quantum, minimum, maximum));
 
-    if (horizontal != 0)
-    {
+    if (horizontal != 0) {
         desktopScrollRemainder.x -= horizontal;
         const int result = LiSendHighResHScrollEvent(static_cast<short>(horizontal));
         if (result < 0)
@@ -191,8 +171,7 @@ void MoonlightInputManager::sendMouseScroll(brls::Point scroll)
             scrollLogSentX += horizontal;
     }
 
-    if (vertical != 0)
-    {
+    if (vertical != 0) {
         desktopScrollRemainder.y -= vertical;
         const int result = LiSendHighResScrollEvent(static_cast<short>(vertical));
         if (result < 0)
@@ -200,16 +179,16 @@ void MoonlightInputManager::sendMouseScroll(brls::Point scroll)
         else
             scrollLogSentY += vertical;
     }
-    if (now - lastScrollLog >= std::chrono::seconds(1))
-    {
-        brls::Logger::info("MOUSE_SCROLL: sensitivity={:.2f} quantum={} events={} wheelX={:.4f} wheelY={:.4f} "
-                           "queuedX={} queuedY={} pendingX={:.4f} pendingY={:.4f}",
-            sensitivity, quantum, scrollLogEvents, scrollLogInput.x, scrollLogInput.y, scrollLogSentX, scrollLogSentY,
-            desktopScrollRemainder.x, desktopScrollRemainder.y);
-        scrollLogInput = { };
+    if (now - lastScrollLog >= std::chrono::seconds(1)) {
+        brls::Logger::info(
+            "MOUSE_SCROLL: sensitivity={:.2f} quantum={} events={} wheelX={:.4f} wheelY={:.4f} "
+            "queuedX={} queuedY={} pendingX={:.4f} pendingY={:.4f}",
+            sensitivity, quantum, scrollLogEvents, scrollLogInput.x, scrollLogInput.y,
+            scrollLogSentX, scrollLogSentY, desktopScrollRemainder.x, desktopScrollRemainder.y);
+        scrollLogInput = {};
         scrollLogSentX = scrollLogSentY = 0;
-        scrollLogEvents                 = 0;
-        lastScrollLog                   = now;
+        scrollLogEvents = 0;
+        lastScrollLog = now;
     }
 }
 
@@ -231,11 +210,12 @@ void MoonlightInputManager::sendRelativeMouseMove(brls::Point offset) {
 }
 
 void MoonlightInputManager::reloadButtonMappingLayout() {
-    KeyMappingLayout layout = (*Settings::instance().get_mapping_laouts())
+    const KeyMappingLayout& layout = (*Settings::instance().get_mapping_laouts())
         [Settings::instance().get_current_mapping_layout()];
     for (int i = 0; i < _BUTTON_MAX; i++) {
-        if (layout.mapping.count(i) == 1) {
-            mappingButtons[i] = (brls::ControllerButton)layout.mapping.at(i);
+        auto it = layout.mapping.find(i);
+        if (it != layout.mapping.end()) {
+            mappingButtons[i] = (brls::ControllerButton)it->second;
         } else {
             mappingButtons[i] = (brls::ControllerButton)i;
         }
@@ -272,9 +252,9 @@ void MoonlightInputManager::handleRumble(unsigned short controller,
         rumble.leftTriggerMotor, rumble.rightTriggerMotor);
 }
 
-void MoonlightInputManager::handleRumbleTriggers(uint16_t controllerNumber, 
-                                                  uint16_t leftTriggerMotor, 
-                                                  uint16_t rightTriggerMotor) {
+void MoonlightInputManager::handleRumbleTriggers(uint16_t controllerNumber,
+                                                 uint16_t leftTriggerMotor,
+                                                 uint16_t rightTriggerMotor) {
     brls::Logger::debug("Rumble Trigger {} {}", leftTriggerMotor, rightTriggerMotor);
 
     if (controllerNumber >= GAMEPADS_MAX) {
@@ -344,16 +324,16 @@ void MoonlightInputManager::dropInput() {
     }
 
     // Drop touchscreen mouse state
-    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE,BUTTON_MOUSE_LEFT);
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MOUSE_LEFT);
 
     // Drop touchscreen state
-    for (auto id: activeTouchIDs) {
+    for (const auto& id : activeTouchIDs) {
         LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL, id.first, 0, 0, 0, 0, 0, LI_ROT_UNKNOWN);
     }
     activeTouchIDs.clear();
 
     // Drop keyboard state
-    for (int i = BRLS_KBD_KEY_SPACE; i < BrlsKeyboardScancode::BRLS_KBD_KEY_LAST; i++)  {
+    for (int i = BRLS_KBD_KEY_SPACE; i < BrlsKeyboardScancode::BRLS_KBD_KEY_LAST; i++) {
         short vkKey = MoonlightInputManager::glfwKeyToVKKey((BrlsKeyboardScancode)i);
         if (vkKey != 0)
             LiSendKeyboardEvent(vkKey, KEY_ACTION_UP, 0);
@@ -367,23 +347,27 @@ GamepadState MoonlightInputManager::getControllerState(int controllerNum,
     brls::ControllerState rawController{};
     brls::ControllerState controller{};
 
-    brls::Application::setSwapHalfJoyconStickToDpad(Settings::instance().swap_joycon_stick_to_dpad());
-    brls::Application::getPlatform()->getInputManager()->updateControllerState(&rawController, controllerNum);
+    brls::Application::setSwapHalfJoyconStickToDpad(
+        Settings::instance().swap_joycon_stick_to_dpad());
+    auto* inputManager = brls::Application::getPlatform()->getInputManager();
+    inputManager->updateControllerState(&rawController, controllerNum);
     holdBackHeldWhileDisabled(controllerNum, rawController);
     holdBackLocalCombos(controllerNum, rawController);
-#ifdef __SWITCH__
-    auto* switchInput = static_cast<brls::SwitchInputManager*>(brls::Application::getPlatform()->getInputManager());
-    controller = switchInput->isHalfJoyConMappingActive(controllerNum) ? rawController : mapController(rawController);
-#else
-    controller = mapController(rawController);
-#endif
+
+    auto* switchInput = static_cast<brls::SwitchInputManager*>(inputManager);
+    controller = switchInput->isHalfJoyConMappingActive(controllerNum)
+                     ? rawController
+                     : mapController(rawController);
 
     // Use axis or button if axis is not available (equals 0)
-    float lzAxis
-        = controller.axes[LEFT_Z] > 0 ? controller.axes[LEFT_Z] : (controller.buttons[brls::BUTTON_LT] ? 1.f : 0.f);
-    float rzAxis = controller.axes[RIGHT_Z] > 0 ? controller.axes[RIGHT_Z] : (controller.buttons[brls::BUTTON_RT] ? 1.f : 0.f);
+    float lzAxis = controller.axes[LEFT_Z] > 0
+                       ? controller.axes[LEFT_Z]
+                       : (controller.buttons[brls::BUTTON_LT] ? 1.f : 0.f);
+    float rzAxis = controller.axes[RIGHT_Z] > 0
+                       ? controller.axes[RIGHT_Z]
+                       : (controller.buttons[brls::BUTTON_RT] ? 1.f : 0.f);
 
-    // Truncate dead zones
+    // Truncate dead zones using exact squared-distance checks (no UB bit-hacks).
     float leftStickDeadzone = Settings::instance().get_deadzone_stick_left();
     float rightStickDeadzone = Settings::instance().get_deadzone_stick_right();
 
@@ -392,19 +376,19 @@ GamepadState MoonlightInputManager::getControllerState(int controllerNum,
     float rightXAxis = controller.axes[brls::RIGHT_X];
     float rightYAxis = controller.axes[brls::RIGHT_Y];
 
-    if (leftStickDeadzone > 0) {
-        float magnitude = fsqrt_(leftXAxis * leftXAxis + leftYAxis * leftYAxis);
-        if (magnitude < leftStickDeadzone) {
-            leftXAxis = 0;
-            leftYAxis = 0;
+    if (leftStickDeadzone > 0.0f) {
+        const float magSq = leftXAxis * leftXAxis + leftYAxis * leftYAxis;
+        if (magSq < leftStickDeadzone * leftStickDeadzone) {
+            leftXAxis = 0.0f;
+            leftYAxis = 0.0f;
         }
     }
 
-    if (rightStickDeadzone > 0) {
-        float magnitude = fsqrt_(rightXAxis * rightXAxis + rightYAxis * rightYAxis);
-        if (magnitude < rightStickDeadzone) {
-            rightXAxis = 0;
-            rightYAxis = 0;
+    if (rightStickDeadzone > 0.0f) {
+        const float magSq = rightXAxis * rightXAxis + rightYAxis * rightYAxis;
+        if (magSq < rightStickDeadzone * rightStickDeadzone) {
+            rightXAxis = 0.0f;
+            rightYAxis = 0.0f;
         }
     }
 
@@ -446,17 +430,11 @@ GamepadState MoonlightInputManager::getControllerState(int controllerNum,
     SET_GAME_PAD_STATE(LEFT_FLAG, brls::BUTTON_LEFT);
     SET_GAME_PAD_STATE(RIGHT_FLAG, brls::BUTTON_RIGHT);
 
-#ifdef __SWITCH__
+    // Switch layout -> Xbox/Limelight layout
     SET_GAME_PAD_STATE(A_FLAG, b);
     SET_GAME_PAD_STATE(B_FLAG, a);
     SET_GAME_PAD_STATE(X_FLAG, y);
     SET_GAME_PAD_STATE(Y_FLAG, x);
-#else
-    SET_GAME_PAD_STATE(A_FLAG, a);
-    SET_GAME_PAD_STATE(B_FLAG, b);
-    SET_GAME_PAD_STATE(X_FLAG, x);
-    SET_GAME_PAD_STATE(Y_FLAG, y);
-#endif
 
     SET_GAME_PAD_STATE(BACK_FLAG, brls::BUTTON_BACK);
     SET_GAME_PAD_STATE(PLAY_FLAG, brls::BUTTON_START);
@@ -467,7 +445,7 @@ GamepadState MoonlightInputManager::getControllerState(int controllerNum,
     SET_GAME_PAD_STATE(LS_CLK_FLAG, brls::BUTTON_LSB);
     SET_GAME_PAD_STATE(RS_CLK_FLAG, brls::BUTTON_RSB);
 
-    auto guideKeys = Settings::instance().guide_key_options().buttons;
+    const auto& guideKeys = Settings::instance().guide_key_options().buttons;
     bool guideCombo = !guideKeys.empty();
     for (auto key : guideKeys)
         guideCombo &= controller.buttons[key];
@@ -478,7 +456,7 @@ GamepadState MoonlightInputManager::getControllerState(int controllerNum,
 
     bool guidePressed = guideCombo || controller.buttons[brls::BUTTON_GUIDE];
     guidePressed ? (gamepadState.buttonFlags |= SPECIAL_FLAG)
-               : (gamepadState.buttonFlags &= ~SPECIAL_FLAG);
+                 : (gamepadState.buttonFlags &= ~SPECIAL_FLAG);
 
     return gamepadState;
 }
@@ -540,10 +518,10 @@ void MoonlightInputManager::holdBackLocalCombos(
     if (controllerNum < 0 || controllerNum >= GAMEPADS_MAX)
         return;
 
-    const KeyComboOptions combos[] = {
-        Settings::instance().overlay_options(),
-        Settings::instance().mouse_input_options(),
-        Settings::instance().disconnect_options(),
+    const KeyComboOptions* combos[3] = {
+        &Settings::instance().overlay_options(),
+        &Settings::instance().mouse_input_options(),
+        &Settings::instance().disconnect_options(),
     };
 
     uint32_t buttons = 0;
@@ -554,7 +532,7 @@ void MoonlightInputManager::holdBackLocalCombos(
     uint32_t forwarded = buttons;
     for (int i = 0; i < 3; i++) {
         uint32_t combo = 0;
-        for (auto button : combos[i].buttons)
+        for (auto button : combos[i]->buttons)
             combo |= 1U << button;
 
         // A single button is the whole combo, so it is left to the host.
@@ -632,18 +610,19 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     static brls::ControllerState rawController;
     static brls::ControllerState controller;
     static brls::RawMouseState mouse;
+    static std::vector<brls::RawTouchState> states;
+    if (states.capacity() < 16)
+        states.reserve(16);
+    states.clear();
 
-    brls::Application::getPlatform()
-            ->getInputManager()
-            ->updateUnifiedControllerState(&rawController);
-    brls::Application::getPlatform()->getInputManager()->updateMouseStates(
-            &mouse);
+    auto* inputManager = brls::Application::getPlatform()->getInputManager();
+    inputManager->updateUnifiedControllerState(&rawController);
+    inputManager->updateMouseStates(&mouse);
     controller = mapController(rawController);
 
-    std::vector<brls::RawTouchState> states;
-    brls::Application::getPlatform()->getInputManager()->updateTouchStates(&states);
+    inputManager->updateTouchStates(&states);
 
-    //Do not use gamepad for mouse controll assist if touchscreen mode enabled
+    // Do not use gamepad for mouse control assist if touchscreen mode enabled
     bool specialKey = !ignoreTouch && !Settings::instance().touchscreen_mouse_mode() && states.size() == 1;
 
     handleControllers(specialKey);
@@ -651,10 +630,10 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     float stickScrolling = 0;
     if (specialKey) {
         stickScrolling =
-                applyStickScrollDeadzone(controller.axes[brls::LEFT_Y],
-                                         Settings::instance().get_deadzone_stick_left()) +
-                applyStickScrollDeadzone(controller.axes[brls::RIGHT_Y],
-                                         Settings::instance().get_deadzone_stick_right());
+            applyStickScrollDeadzone(controller.axes[brls::LEFT_Y],
+                                     Settings::instance().get_deadzone_stick_left()) +
+            applyStickScrollDeadzone(controller.axes[brls::RIGHT_Y],
+                                     Settings::instance().get_deadzone_stick_right());
     }
 
     static MouseStateS lastMouseState;
@@ -662,17 +641,17 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     MouseStateS mouseState;
     if (!Settings::instance().touchscreen_mouse_mode()) {
         mouseState = {
-                .scroll_y = stickScrolling,
-                .l_pressed = (specialKey && controller.buttons[brls::BUTTON_RT]) || mouse.leftButton,
-                .m_pressed = mouse.middleButton,
-                .r_pressed = (specialKey && controller.buttons[brls::BUTTON_LT]) || mouse.rightButton
+            .scroll_y = stickScrolling,
+            .l_pressed = (specialKey && controller.buttons[brls::BUTTON_RT]) || mouse.leftButton,
+            .m_pressed = mouse.middleButton,
+            .r_pressed = (specialKey && controller.buttons[brls::BUTTON_LT]) || mouse.rightButton
         };
     } else {
         mouseState = {
-                .scroll_y = 0,
-                .l_pressed = mouse.leftButton,
-                .m_pressed = mouse.middleButton,
-                .r_pressed = mouse.rightButton
+            .scroll_y = 0,
+            .l_pressed = mouse.leftButton,
+            .m_pressed = mouse.middleButton,
+            .r_pressed = mouse.rightButton
         };
     }
 
@@ -707,14 +686,14 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     }
 
     std::chrono::high_resolution_clock::time_point timeNow =
-            std::chrono::high_resolution_clock::now();
+        std::chrono::high_resolution_clock::now();
     static std::chrono::high_resolution_clock::time_point timeStamp = timeNow;
 
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
-            timeNow - timeStamp)
-            .count();
+                        timeNow - timeStamp)
+                        .count();
     if (mouseState.scroll_y != 0 &&
-        (float) duration > 550 - std::fabs(mouseState.scroll_y) * 500) {
+        (float)duration > 550 - std::fabs(mouseState.scroll_y) * 500) {
         timeStamp = timeNow;
         brls::Logger::info("Scroll sended: {}", mouseState.scroll_y);
         lastMouseState.scroll_y = mouseState.scroll_y;
@@ -723,12 +702,14 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
 
     if (!Settings::instance().touchscreen_mouse_mode()) {
         // Do not process touch events, useful if onscreen keyboard is presented
-        if (ignoreTouch) { return; }
+        if (ignoreTouch) {
+            return;
+        }
 
         if (panStatus.has_value()) {
             float multiplier =
-                    Settings::instance().get_mouse_speed_multiplier() / 100.f * 1.5f +
-                    0.5f;
+                Settings::instance().get_mouse_speed_multiplier() / 100.f * 1.5f +
+                0.5f;
             LiSendMouseMoveEvent(-panStatus->delta.x * multiplier,
                                  -panStatus->delta.y * multiplier);
             panStatus.reset();
@@ -736,10 +717,12 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     } else {
         uint8_t eventType;
 
-        auto touches = brls::Application::currentTouchState;
-        for (int i = 0; i < touches.size(); i++) {
-            auto touch = touches[i];
-            if (touch.view && touch.view->hasParent() && dynamic_cast<StreamingView*>(touch.view->getParent()) == nullptr) return;
+        const auto& touches = brls::Application::currentTouchState;
+        for (size_t i = 0; i < touches.size(); i++) {
+            const auto& touch = touches[i];
+            if (touch.view && touch.view->hasParent() &&
+                dynamic_cast<StreamingView*>(touch.view->getParent()) == nullptr)
+                return;
 
             switch (touch.phase) {
                 case TouchPhase::START:
@@ -762,12 +745,15 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
                 activeTouchIDs.erase(touch.fingerId);
             }
 
-            if (LiSendTouchEvent(eventType, touch.fingerId, touch.position.x / (float) Application::contentWidth,
-                                 touch.position.y / (float) Application::contentHeight, 0, 0, 0, LI_ROT_UNKNOWN) ==
-                LI_ERR_UNSUPPORTED && i == 0) {
+            if (LiSendTouchEvent(eventType, touch.fingerId,
+                                 touch.position.x / (float)Application::contentWidth,
+                                 touch.position.y / (float)Application::contentHeight,
+                                 0, 0, 0, LI_ROT_UNKNOWN) == LI_ERR_UNSUPPORTED &&
+                i == 0) {
                 // Fallback to move cursor and click if touch unsupported
                 if (touch.phase != TouchPhase::NONE) {
-                    LiSendMousePositionEvent(touch.position.x, touch.position.y, Application::contentWidth,
+                    LiSendMousePositionEvent(touch.position.x, touch.position.y,
+                                             Application::contentWidth,
                                              Application::contentHeight);
                 }
                 if (touch.phase == TouchPhase::START) {
@@ -851,8 +837,6 @@ short MoonlightInputManager::glfwKeyToVKKey(BrlsKeyboardScancode key) {
         return 0xDD;
     case BRLS_KBD_KEY_APOSTROPHE:
         return 0xDE;
-    // case FIND_PROPER_NAME: // OEM_8 (§ !)
-    //     return 0xDF;
     case BRLS_KBD_KEY_TAB:
         return 0x09;
     case BRLS_KBD_KEY_CAPS_LOCK:

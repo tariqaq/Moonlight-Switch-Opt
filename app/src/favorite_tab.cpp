@@ -53,13 +53,10 @@ void FavoriteTab::updateAppList() {
             auto* cell = new AppCell(host, info, 0);
             gridView->addView(cell);
 
-#if (defined(PLATFORM_SWITCH) && !defined(PLATFORM_SWITCH2)) || defined(PLATFORM_IOS)
             cell->registerAction(
                 "forwarder/make"_i18n, BUTTON_X,
                 [host, app](View* view) {
-#ifdef PLATFORM_IOS
-                    makeForwarder(host, app, false);
-#else
+                    (void)view;
                     const int rc = makeForwarder(host, app, false);
                     const std::string message =
                         rc == EXIT_SUCCESS
@@ -67,12 +64,10 @@ void FavoriteTab::updateAppList() {
                             : brls::getStr("forwarder/install_failed", rc);
 
                     auto dialog = new Dialog(message);
-                    dialog->addButton("common/cancel"_i18n, [](){});
+                    dialog->addButton("common/cancel"_i18n, []() {});
                     dialog->open();
-#endif
                     return true;
-            });
-#endif
+                });
 
             cell->registerAction(
                 "app_list/unstar"_i18n, BUTTON_Y,

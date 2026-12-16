@@ -12,21 +12,11 @@
 #include "http.h"
 #include "main_tabs_view.hpp"
 
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <sys/socket.h>
-#endif
 
 #include <algorithm>
 #include <cstring>
-
-#if defined(PLATFORM_IOS) || defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
-extern void darwin_mdns_start(ServerCallback<std::vector<Host>>& callback);
-extern void darwin_mdns_stop();
-#endif
 
 namespace {
 std::string random_pin() {
@@ -185,11 +175,7 @@ void AddHostTab::findHost() {
     searchHeader->setTitle("add_host/search"_i18n);
     loader->setVisibility(brls::Visibility::VISIBLE);
     ASYNC_RETAIN
-#if defined(PLATFORM_IOS) || defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
-    darwin_mdns_start(
-#else
     GameStreamClient::find_hosts(
-#endif
         [ASYNC_TOKEN, generation](const GSResult<std::vector<Host>>& result) {
             ASYNC_RELEASE
 
@@ -211,8 +197,6 @@ void AddHostTab::stopSearchHost() {
     searchGeneration++;
 #ifdef MULTICAST_DISABLED
     DiscoverManager::instance().pause();
-#elif defined(PLATFORM_IOS)
-#elif defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
 #else
     GameStreamClient::cancel_find_hosts();
 #endif
@@ -324,8 +308,6 @@ AddHostTab::~AddHostTab() {
     DiscoverManager::instance().pause();
     DiscoverManager::instance().getHostsUpdateEvent()->unsubscribe(
         searchSubscription);
-#elif defined(PLATFORM_IOS) || defined(PLATFORM_TVOS) || defined(PLATFORM_VISIONOS)
-    darwin_mdns_stop();
 #endif
 }
 

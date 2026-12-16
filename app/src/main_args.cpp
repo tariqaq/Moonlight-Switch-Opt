@@ -16,9 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#ifdef __SWITCH__
 #include <switch.h>
-#endif
 
 using namespace brls;
 
@@ -345,7 +343,8 @@ bool startFromLaunchRequest(LaunchRequest request, bool resetActivityStack) {
 } // namespace
 
 bool canStartApp(int argc, char** argv) {
-#ifdef __SWITCH__
+    (void)argc;
+    (void)argv;
     AppletType at = appletGetAppletType();
     if (at != AppletType_Application && at != AppletType_SystemApplication) {
         auto dialog = new Dialog("error/applet_not_supported"_i18n);
@@ -353,7 +352,6 @@ bool canStartApp(int argc, char** argv) {
         dialog->open();
         return false;
     }
-#endif
     return true;
 }
 

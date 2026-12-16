@@ -1,0 +1,292 @@
+// Host C++ unit test for Switch 1 AVFrameQueue (Ultra-Low-Latency & Smooth modes).
+// Build: g++ -std=c++17 -Wall -Wextra -Werror -pthread -Iapp/src/streaming tests/test_avframe_holder.cpp -o test_avframe_holder
+
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+// Minimal FFmpeg AVFrame stub tracking allocations and active hardware buffer refs
+// so we verify zero leaks and immediate release of superseded frames.
+struct AVFrame {
+    int64_t pts = 0;
+    bool hasRef = false;
+};
+
+static std::atomic<int> g_liveFrames{0};
+static std::atomic<int> g_activeRefs{0};
+
+static AVFrame* av_frame_alloc() {
+    g_liveFrames.fetch_add(1, std::memory_order_relaxed);
+    return new AVFrame{};
+}
+
+static void av_frame_unref(AVFrame* frame) {
+    if (frame && frame->hasRef) {
+        frame->hasRef = false;
+        g_activeRefs.fetch_sub(1, std::memory_order_relaxed);
+    }
+    if (frame) {
+        frame->pts = 0;
+    }
+}
+
+static void av_frame_free(AVFrame** frame) {
+    if (!frame || !*frame) {
+        return;
+    }
+    av_frame_unref(*frame);
+    delete *frame;
+    *frame = nullptr;
+    g_liveFrames.fetch_sub(1, std::memory_order_relaxed);
+}
+
+static int av_frame_ref(AVFrame* dst, const AVFrame* src) {
+    if (!dst || !src) {
+        return -1;
+    }
+    av_frame_unref(dst);
+    dst->pts = src->pts;
+    dst->hasRef = true;
+    g_activeRefs.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
+#define AVFRAME_HOLDER_TEST_STUBS 1
+#include "AVFrameHolder.cpp"
+
+static void markDecoded(AVFrame* frame, int64_t pts) {
+    assert(frame != nullptr);
+    assert(!frame->hasRef);
+    frame->pts = pts;
+    frame->hasRef = true;
+    g_activeRefs.fetch_add(1, std::memory_order_relaxed);
+}
+
+static void testUltraLowLatencyBurstAndImmediatePresent() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+    assert(q.isLowLatencyMode());
+    assert(q.capacity() == 1);
+    assert(q.targetDepth() == 0);
+
+    // Empty pop before any frame arrives returns nullptr without fake-frame count.
+    bool consumed = true;
+    assert(q.pop(&consumed) == nullptr);
+    assert(!consumed);
+    assert(q.getFakeFrameUsage() == 0);
+    assert(q.getEmptyQueueStat() == 0);
+
+    // First frame arrives -> presented immediately (zero startup buffering hold).
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 100);
+    assert(q.pushTransferred(f1));
+    assert(q.size() == 1);
+    assert(g_activeRefs.load() == 1);
+
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr);
+    assert(consumed);
+    assert(out->pts == 100);
+    assert(q.size() == 0);
+    assert(g_activeRefs.load() == 1); // bufferFrame holds frame 100
+
+    // Wi-Fi burst: 5 frames arrive before the next VSync.
+    // Backlog must stay capped at 1, dropping 4 superseded frames immediately
+    // and releasing their hardware refs back to the decoder pool.
+    for (int64_t pts = 200; pts <= 600; pts += 100) {
+        AVFrame* f = q.acquireWriteFrame();
+        markDecoded(f, pts);
+        assert(q.pushTransferred(f));
+        assert(q.size() == 1);
+        // At most 2 active refs: 1 displayed bufferFrame + 1 queued newest frame.
+        assert(g_activeRefs.load() == 2);
+    }
+
+    assert(q.getFramesDropStat() == 4);
+    assert(q.getOverflowDropStat() == 4);
+    assert(q.getMaxPushBurstStat() == 5);
+
+    // Next VSync pops newest frame (pts 600) immediately.
+    out = q.pop(&consumed);
+    assert(out != nullptr);
+    assert(consumed);
+    assert(out->pts == 600);
+    assert(q.size() == 0);
+    assert(g_activeRefs.load() == 1);
+
+    // VSync with no new frame re-displays previous bufferFrame cleanly.
+    out = q.pop(&consumed);
+    assert(out != nullptr);
+    assert(!consumed);
+    assert(out->pts == 600);
+    assert(q.getEmptyQueueStat() == 1);
+    assert(q.getFakeFrameUsage() == 1);
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+static void testUltraLowLatencyNonTransferPush() {
+    AVFrameQueue q;
+    q.configure(1, 60, false);
+    assert(q.isLowLatencyMode());
+
+    AVFrame src1{10, false};
+    AVFrame src2{20, false};
+    AVFrame src3{30, false};
+
+    assert(q.push(&src1));
+    assert(q.push(&src2));
+    assert(q.push(&src3));
+    assert(q.size() == 1);
+    assert(q.getFramesDropStat() == 2);
+    assert(g_activeRefs.load() == 1);
+
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 30);
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+static void testSmoothBufferedMode() {
+    AVFrameQueue q;
+    q.configure(3, 60, true);
+    assert(!q.isLowLatencyMode());
+    assert(q.targetDepth() == 2);
+    assert(q.capacity() == AVFrameQueue::capacityFor(3));
+    assert(q.capacity() == 8);
+
+    // Push 2 frames: still below startup reserve (> targetDepth == 2), so pop holds.
+    for (int64_t pts : {10, 20}) {
+        AVFrame* f = q.acquireWriteFrame();
+        markDecoded(f, pts);
+        assert(q.pushTransferred(f));
+    }
+    assert(q.size() == 2);
+
+    bool consumed = true;
+    assert(q.pop(&consumed) == nullptr);
+    assert(!consumed);
+    assert(q.size() == 2);
+
+    // Push 3rd frame: now queue.size() == 3 > 2, so startup reserve is satisfied
+    // and oldest frame (pts 10) is presented in FIFO order.
+    {
+        AVFrame* f = q.acquireWriteFrame();
+        markDecoded(f, 30);
+        assert(q.pushTransferred(f));
+    }
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 10);
+    assert(q.size() == 2);
+
+    // Overflow burst: push 10 frames (total 12 > limit 8).
+    // Queue trims oldest down to targetBufferedFrames + 1 (3 newest frames).
+    for (int64_t pts = 40; pts <= 130; pts += 10) {
+        AVFrame* f = q.acquireWriteFrame();
+        markDecoded(f, pts);
+        assert(q.pushTransferred(f));
+    }
+    assert(q.size() <= q.capacity());
+    assert(q.getOverflowDropStat() > 0);
+
+    // Next pop after overflow resyncs and consumes in order.
+    out = q.pop(&consumed);
+    assert(out != nullptr && consumed);
+    assert(out->pts >= 100);
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+static void testLiveModeSwitch() {
+    AVFrameQueue q;
+    q.configure(3, 60, true);
+    assert(!q.isLowLatencyMode());
+
+    for (int64_t pts : {1, 2, 3}) {
+        AVFrame* f = q.acquireWriteFrame();
+        markDecoded(f, pts);
+        assert(q.pushTransferred(f));
+    }
+    assert(q.size() == 3);
+
+    // Switching live to Ultra-Low-Latency immediately trims to newest frame (pts 3).
+    q.setLowLatencyMode(true);
+    assert(q.isLowLatencyMode());
+    assert(q.size() == 1);
+    assert(q.capacity() == 1);
+    assert(q.getPacingSkipStat() == 2);
+
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 3);
+
+    // Switch back to Smooth mode.
+    q.setLowLatencyMode(false);
+    assert(!q.isLowLatencyMode());
+    assert(q.targetDepth() == 2);
+    assert(q.capacity() == 8);
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+static void testConcurrentProducerConsumerUltraLowLatency() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+
+    std::atomic<bool> done{false};
+    constexpr int kTotalFrames = 2000;
+
+    std::thread producer([&]() {
+        for (int i = 1; i <= kTotalFrames; ++i) {
+            AVFrame* f = q.acquireWriteFrame();
+            markDecoded(f, i);
+            assert(q.pushTransferred(f));
+            assert(q.size() <= 1);
+        }
+        done.store(true, std::memory_order_release);
+    });
+
+    int64_t lastPts = 0;
+    size_t consumedCount = 0;
+    while (!done.load(std::memory_order_acquire) || q.size() > 0) {
+        bool consumed = false;
+        AVFrame* f = q.pop(&consumed);
+        if (consumed) {
+            assert(f != nullptr);
+            assert(f->pts > lastPts);
+            lastPts = f->pts;
+            consumedCount++;
+        }
+    }
+
+    producer.join();
+    assert(consumedCount > 0);
+    assert(lastPts == kTotalFrames);
+    assert(consumedCount + q.getFramesDropStat() == static_cast<size_t>(kTotalFrames));
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+int main() {
+    testUltraLowLatencyBurstAndImmediatePresent();
+    testUltraLowLatencyNonTransferPush();
+    testSmoothBufferedMode();
+    testLiveModeSwitch();
+    testConcurrentProducerConsumerUltraLowLatency();
+    std::printf("test_avframe_holder: all tests passed\n");
+    return 0;
+}

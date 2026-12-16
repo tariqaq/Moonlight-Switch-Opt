@@ -1,4 +1,4 @@
-#if defined(PLATFORM_SWITCH) && defined(BOREALIS_USE_DEKO3D)
+#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
 
 #define FF_API_AVPICTURE
 
@@ -15,353 +15,177 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 
-static const glm::vec3 gl_color_offset(bool color_full) {
-    static const glm::vec3 limitedOffsets = {16.0f / 255.0f, 128.0f / 255.0f,
-                                             128.0f / 255.0f};
-    static const glm::vec3 fullOffsets = {0.0f, 128.0f / 255.0f, 128.0f / 255.0f};
-    return color_full ? fullOffsets : limitedOffsets;
+namespace {
+using PostProcessClock = std::chrono::steady_clock;
+
+static constexpr unsigned StaticCmdSize = 0x10000;
+static constexpr unsigned UpdateCmdSliceSize = 0x1000;
+#ifdef SUPPORT_UPSCALING
+static constexpr unsigned PresentCmdSliceSize = 0x4000;
+#endif
+
+struct Vertex {
+    float position[3];
+    float uv[2];
+};
+
+constexpr std::array VertexAttribState = {
+    DkVtxAttribState{0, 0, offsetof(Vertex, position), DkVtxAttribSize_3x32,
+                     DkVtxAttribType_Float, 0},
+    DkVtxAttribState{0, 0, offsetof(Vertex, uv), DkVtxAttribSize_2x32,
+                     DkVtxAttribType_Float, 0},
+};
+
+constexpr std::array VertexBufferState = {
+    DkVtxBufferState{sizeof(Vertex), 0},
+};
+
+constexpr std::array QuadVertexData = {
+    Vertex{{-1.0f, +1.0f, 0.0f}, {0.0f, 0.0f}},
+    Vertex{{-1.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
+    Vertex{{+1.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},
+    Vertex{{+1.0f, +1.0f, 0.0f}, {1.0f, 0.0f}},
+};
+
+dk_clarity::ClarityLevel toClarityLevel(ClarityMode mode) {
+    switch (mode) {
+    case ClarityMode::OFF:
+        return dk_clarity::ClarityLevel::Off;
+    case ClarityMode::CRISP:
+        return dk_clarity::ClarityLevel::Crisp;
+    case ClarityMode::BALANCED:
+    default:
+        return dk_clarity::ClarityLevel::Balanced;
+    }
 }
 
-static const glm::mat3 gl_color_matrix(enum AVColorSpace color_space,
-                                       bool color_full) {
-    static const glm::mat3 bt601Lim = {1.1644f, 1.1644f, 1.1644f, 0.0f, -0.3917f,
-                                       2.0172f, 1.5960f, -0.8129f, 0.0f};
-    static const glm::mat3 bt601Full = {
-        1.0f, 1.0f, 1.0f, 0.0f, -0.3441f, 1.7720f, 1.4020f, -0.7141f, 0.0f};
-    static const glm::mat3 bt709Lim = {1.1644f, 1.1644f, 1.1644f, 0.0f, -0.2132f,
-                                       2.1124f, 1.7927f, -0.5329f, 0.0f};
-    static const glm::mat3 bt709Full = {
-        1.0f, 1.0f, 1.0f, 0.0f, -0.1873f, 1.8556f, 1.5748f, -0.4681f, 0.0f};
-    static const glm::mat3 bt2020Lim = {1.1644f, 1.1644f, 1.1644f, 0.0f, -0.1874f,
-                                        2.1418f, 1.6781f, -0.6505f, 0.0f};
-    static const glm::mat3 bt2020Full = {
-        1.0f, 1.0f, 1.0f, 0.0f, -0.1646f, 1.8814f, 1.4746f, -0.5714f, 0.0f};
+void getFrameColorInfo(const AVFrame* frame,
+                       dk_clarity::ColorSpace& colorSpace, bool& colorFull) {
+    colorFull = (frame->color_range == AVCOL_RANGE_JPEG);
 
-    switch (color_space) {
+    // NVDEC/NVTEGRA frames can report JPEG range even when stream
+    // negotiation requested limited range. This manifests as lifted blacks.
+    if (frame->format == AV_PIX_FMT_NVTEGRA &&
+        frame->color_range == AVCOL_RANGE_JPEG) {
+        colorFull = false;
+    }
+
+    switch (frame->colorspace) {
     case AVCOL_SPC_SMPTE170M:
     case AVCOL_SPC_BT470BG:
-        return color_full ? bt601Full : bt601Lim;
+        colorSpace = dk_clarity::ColorSpace::BT601;
+        break;
     case AVCOL_SPC_BT709:
-        return color_full ? bt709Full : bt709Lim;
+        colorSpace = dk_clarity::ColorSpace::BT709;
+        break;
     case AVCOL_SPC_BT2020_NCL:
     case AVCOL_SPC_BT2020_CL:
-        return color_full ? bt2020Full : bt2020Lim;
+        colorSpace = dk_clarity::ColorSpace::BT2020;
+        break;
     default:
-        return bt601Lim;
-    }
-}
-static enum AVColorSpace to_av_colorspace(int colorspace) {
-    switch (colorspace) {
-    case COLORSPACE_REC_709:
-        return AVCOL_SPC_BT709;
-    case COLORSPACE_REC_2020:
-        return AVCOL_SPC_BT2020_NCL;
-    case COLORSPACE_REC_601:
-    default:
-        return AVCOL_SPC_SMPTE170M;
+        // Switch 1 requests COLORSPACE_REC_709; default unspecified frames to
+        // BT.709 rather than BT.601 to avoid Rec.601 color shifts.
+        colorSpace = dk_clarity::ColorSpace::BT709;
+        break;
     }
 }
 
-namespace
-{
-    using PostProcessClock = std::chrono::steady_clock;
+bool configsEqual(const dk_clarity::RenderConfig& a,
+                  const dk_clarity::RenderConfig& b) {
+    return a.frameWidth == b.frameWidth && a.frameHeight == b.frameHeight &&
+           a.screenWidth == b.screenWidth && a.screenHeight == b.screenHeight &&
+           a.colorSpace == b.colorSpace && a.colorFull == b.colorFull &&
+           a.clarityLevel == b.clarityLevel &&
+           std::fabs(a.sharpness - b.sharpness) < 1e-4f &&
+           a.debanding == b.debanding &&
+           std::fabs(a.debandingStrength - b.debandingStrength) < 1e-4f &&
+           a.upscalingEnabled == b.upscalingEnabled &&
+           a.upscalingShadersAvailable == b.upscalingShadersAvailable;
+}
 
-    static constexpr unsigned StaticCmdSize = 0x10000;
-    static constexpr unsigned UpdateCmdSliceSize = 0x1000;
-#ifdef SUPPORT_UPSCALING
-    static constexpr unsigned PresentCmdSliceSize = 0x8000;
-    static constexpr float DefaultDitheringStrength = 3.0f;
-    static constexpr float DefaultRcasStrength = 0.2f;
-#endif
-
-    struct Transformation
-    {
-        // std140 layout for:
-        //   mat3 yuvmat; vec3 offset; vec4 uv_data;
-        // mat3 is stored as 3 vec4 columns in std140.
-        alignas(16) float yuvmat_col0[4];
-        alignas(16) float yuvmat_col1[4];
-        alignas(16) float yuvmat_col2[4];
-        alignas(16) float offset[4];
-        alignas(16) float uv_data[4];
-    };
-
-    static_assert(sizeof(Transformation) == 80,
-                  "Transformation must match std140 layout");
-    static_assert(offsetof(Transformation, offset) == 48,
-                  "Unexpected std140 offset for offset");
-    static_assert(offsetof(Transformation, uv_data) == 64,
-                  "Unexpected std140 offset for uv_data");
-
-#ifdef SUPPORT_UPSCALING
-    struct EasuConstants
-    {
-        alignas(16) uint32_t con0[4];
-        alignas(16) uint32_t con1[4];
-        alignas(16) uint32_t con2[4];
-        alignas(16) uint32_t con3[4];
-    };
-
-    struct RcasConstants
-    {
-        alignas(16) uint32_t control[4];
-    };
-
-    struct DitheringConstants
-    {
-        alignas(16) float control[4];
-    };
-
-    static_assert(sizeof(EasuConstants) == 64,
-                  "EasuConstants must match std140 layout");
-    static_assert(sizeof(RcasConstants) == 16,
-                  "RcasConstants must match std140 layout");
-    static_assert(sizeof(DitheringConstants) == 16,
-                  "DitheringConstants must match std140 layout");
-
-    struct SourceViewport
-    {
-        float offsetX = 0.0f;
-        float offsetY = 0.0f;
-        float width = 0.0f;
-        float height = 0.0f;
-    };
-
-    uint32_t floatToBits(float value) {
-        uint32_t bits = 0;
-        memcpy(&bits, &value, sizeof(bits));
-        return bits;
-    }
-
-    SourceViewport getSourceViewport(int frameWidth, int frameHeight,
-                                     int screenWidth, int screenHeight) {
-        SourceViewport viewport = {
-            0.0f,
-            0.0f,
-            static_cast<float>(frameWidth),
-            static_cast<float>(frameHeight),
-        };
-
-        if (frameWidth <= 0 || frameHeight <= 0 || screenWidth <= 0 ||
-            screenHeight <= 0) {
-            return viewport;
+void recordMarginClears(dk::CmdBuf& cb,
+                        const dk_clarity::ClearPlan& clearPlan) {
+    for (int i = 0; i < clearPlan.marginCount; ++i) {
+        const auto& m = clearPlan.margins[i];
+        if (m.width <= 0 || m.height <= 0) {
+            continue;
         }
-
-        const float frameAspect = static_cast<float>(frameHeight) /
-                                  static_cast<float>(frameWidth);
-        const float screenAspect = static_cast<float>(screenHeight) /
-                                   static_cast<float>(screenWidth);
-
-        if (frameAspect > screenAspect) {
-            const float multiplier = frameAspect / screenAspect;
-            viewport.width = static_cast<float>(frameWidth) / multiplier;
-            viewport.offsetX =
-                0.5f * (static_cast<float>(frameWidth) - viewport.width);
-        } else {
-            const float multiplier = screenAspect / frameAspect;
-            viewport.height = static_cast<float>(frameHeight) / multiplier;
-            viewport.offsetY =
-                0.5f * (static_cast<float>(frameHeight) - viewport.height);
-        }
-
-        return viewport;
-    }
-
-    void setTransformUvData(Transformation& transform,
-                            const SourceViewport& viewport,
-                            int frameWidth,
-                            int frameHeight) {
-        transform.uv_data[0] = viewport.offsetX / static_cast<float>(frameWidth);
-        transform.uv_data[1] = viewport.offsetY / static_cast<float>(frameHeight);
-        transform.uv_data[2] = static_cast<float>(frameWidth) / viewport.width;
-        transform.uv_data[3] = static_cast<float>(frameHeight) / viewport.height;
-    }
-
-    void populateEasuConstants(EasuConstants& constants,
-                               const SourceViewport& viewport,
-                               int inputWidth,
-                               int inputHeight,
-                               int outputWidth,
-                               int outputHeight) {
-        const float inputWidthRcp = 1.0f / static_cast<float>(inputWidth);
-        const float inputHeightRcp = 1.0f / static_cast<float>(inputHeight);
-        const float outputWidthRcp = 1.0f / static_cast<float>(outputWidth);
-        const float outputHeightRcp = 1.0f / static_cast<float>(outputHeight);
-
-        constants.con0[0] = floatToBits(viewport.width * outputWidthRcp);
-        constants.con0[1] = floatToBits(viewport.height * outputHeightRcp);
-        constants.con0[2] = floatToBits(
-            0.5f * viewport.width * outputWidthRcp - 0.5f + viewport.offsetX);
-        constants.con0[3] = floatToBits(
-            0.5f * viewport.height * outputHeightRcp - 0.5f + viewport.offsetY);
-
-        constants.con1[0] = floatToBits(inputWidthRcp);
-        constants.con1[1] = floatToBits(inputHeightRcp);
-        constants.con1[2] = floatToBits(1.0f * inputWidthRcp);
-        constants.con1[3] = floatToBits(-1.0f * inputHeightRcp);
-
-        constants.con2[0] = floatToBits(-1.0f * inputWidthRcp);
-        constants.con2[1] = floatToBits(2.0f * inputHeightRcp);
-        constants.con2[2] = floatToBits(1.0f * inputWidthRcp);
-        constants.con2[3] = floatToBits(2.0f * inputHeightRcp);
-
-        constants.con3[0] = 0;
-        constants.con3[1] = floatToBits(4.0f * inputHeightRcp);
-        constants.con3[2] = 0;
-        constants.con3[3] = 0;
-    }
-
-    void populateRcasConstants(RcasConstants& constants, float strength) {
-        const float sharpnessStops = 2.0f * (1.0f - strength);
-        const float sharpnessLinear = std::exp2(-sharpnessStops);
-        constants.control[0] = floatToBits(sharpnessLinear);
-        constants.control[1] = 0;
-        constants.control[2] = 0;
-        constants.control[3] = 0;
-    }
-#endif
-
-    struct Vertex
-    {
-        float position[3];
-        float uv[2];
-    };
-
-    constexpr std::array VertexAttribState = {
-        DkVtxAttribState{0, 0, offsetof(Vertex, position), DkVtxAttribSize_3x32,
-                         DkVtxAttribType_Float, 0},
-        DkVtxAttribState{0, 0, offsetof(Vertex, uv), DkVtxAttribSize_2x32,
-                         DkVtxAttribType_Float, 0},
-    };
-
-    constexpr std::array VertexBufferState = {
-        DkVtxBufferState{sizeof(Vertex), 0},
-    };
-
-    constexpr std::array QuadVertexData = {
-        Vertex{{-1.0f, +1.0f, 0.0f}, {0.0f, 0.0f}},
-        Vertex{{-1.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
-        Vertex{{+1.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},
-        Vertex{{+1.0f, +1.0f, 0.0f}, {1.0f, 0.0f}},
-    };
-
-    static void getFrameColorInfo(AVFrame* frame, AVColorSpace& colorSpace,
-                                  bool& colorFull) {
-        colorFull = frame->color_range == AVCOL_RANGE_JPEG;
-
-        // NVDEC/NVTEGRA frames can report JPEG range even when stream
-        // negotiation requested limited range. This manifests as lifted blacks.
-        if (frame->format == AV_PIX_FMT_NVTEGRA &&
-            frame->color_range == AVCOL_RANGE_JPEG) {
-            colorFull = false;
-        }
-
-        switch (frame->colorspace) {
-        case AVCOL_SPC_SMPTE170M:
-        case AVCOL_SPC_BT470BG:
-            colorSpace = AVCOL_SPC_SMPTE170M;
-            break;
-        case AVCOL_SPC_BT709:
-            colorSpace = AVCOL_SPC_BT709;
-            break;
-        case AVCOL_SPC_BT2020_NCL:
-        case AVCOL_SPC_BT2020_CL:
-            colorSpace = AVCOL_SPC_BT2020_NCL;
-            break;
-        default:
-            colorSpace = to_av_colorspace(COLORSPACE_REC_601);
-            break;
-        }
-    }
-
-    uint64_t toMicroseconds(PostProcessClock::duration duration) {
-        return static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(duration)
-                .count());
+        cb.setScissors(
+            0, {{{static_cast<uint32_t>(m.x), static_cast<uint32_t>(m.y),
+                  static_cast<uint32_t>(m.width),
+                  static_cast<uint32_t>(m.height)}}});
+        cb.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
     }
 }
+
+void restoreFullscreenViewportScissor(dk::CmdBuf& cb, int screenWidth,
+                                      int screenHeight) {
+    cb.setViewports(0, {{{0.0f, 0.0f, static_cast<float>(screenWidth),
+                          static_cast<float>(screenHeight), 0.0f, 1.0f}}});
+    cb.setScissors(0, {{{0, 0, static_cast<uint32_t>(screenWidth),
+                         static_cast<uint32_t>(screenHeight)}}});
+}
+
+uint64_t toMicroseconds(PostProcessClock::duration duration) {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(duration)
+            .count());
+}
+} // namespace
 
 DKVideoRenderer::DKVideoRenderer() {}
 
 DKVideoRenderer::~DKVideoRenderer() {
     if (vctx != nullptr) {
+        vctx->setSkipNextClear(false);
         queue.waitIdle();
     }
 
     frameMappings.clear();
 #ifdef SUPPORT_UPSCALING
-    releaseUpscalingResources();
+    releaseUpscalingTarget();
     easuUniformBuffer.destroy();
-    ditheringUniformBuffer.destroy();
     rcasUniformBuffer.destroy();
 #endif
     releaseImageSlots();
     vertexBuffer.destroy();
-    transformUniformBuffer.destroy();
+    clarityUniformBuffer.destroy();
 }
 
-bool DKVideoRenderer::shouldUseUpscaling() const {
+dk_clarity::RenderConfig
+DKVideoRenderer::buildRenderConfig(int width, int height,
+                                   AVFrame* frame) const {
+    dk_clarity::RenderConfig cfg = {};
+    cfg.frameWidth = frame ? frame->width : 0;
+    cfg.frameHeight = frame ? frame->height : 0;
+    cfg.screenWidth = width;
+    cfg.screenHeight = height;
+
+    if (frame) {
+        getFrameColorInfo(frame, cfg.colorSpace, cfg.colorFull);
+    }
+
+    auto& settings = Settings::instance();
+    cfg.clarityLevel = toClarityLevel(settings.clarity_mode());
+    cfg.sharpness = settings.sharpness();
+    cfg.debanding = settings.debanding();
+    cfg.debandingStrength = settings.debanding_strength();
+    cfg.upscalingEnabled = settings.upscaling();
+
 #ifdef SUPPORT_UPSCALING
-    return Settings::instance().upscaling() && m_frame_width > 0 &&
-           m_frame_height > 0 && m_screen_width > 0 && m_screen_height > 0 &&
-           (m_screen_width > m_frame_width || m_screen_height > m_frame_height);
+    cfg.upscalingShadersAvailable =
+        static_cast<bool>(upscalingFragmentShader) &&
+        static_cast<bool>(easuUniformBuffer);
 #else
-    return false;
+    cfg.upscalingShadersAvailable = false;
 #endif
+    return cfg;
 }
 
-#ifdef SUPPORT_UPSCALING
-bool DKVideoRenderer::shouldUseDithering() const {
-    return Settings::instance().dithering() && Settings::instance().dithering_strength() > 0.0f && m_frame_width > 0 &&
-           m_frame_height > 0 && m_screen_width > 0 && m_screen_height > 0;
-}
-
-void DKVideoRenderer::updateDitheringConstants() {
-    if (!ditheringUniformBuffer) {
-        return;
-    }
-
-    const float requestedStrength =
-        std::clamp(Settings::instance().dithering_strength(), 1.0f, 10.0f);
-    DitheringConstants ditheringConstants = {};
-    ditheringConstants.control[0] = m_dithering_enabled ? 1.0f : 0.0f;
-    ditheringConstants.control[1] = requestedStrength;
-    m_dithering_strength = requestedStrength;
-    // Called every frame; don't rewrite a buffer the GPU may be reading
-    // when nothing changed.
-    if (memcmp(ditheringUniformBuffer.getCpuAddr(), &ditheringConstants,
-               sizeof(ditheringConstants)) == 0) {
-        return;
-    }
-    memcpy(ditheringUniformBuffer.getCpuAddr(), &ditheringConstants,
-           sizeof(ditheringConstants));
-}
-
-bool DKVideoRenderer::shouldUseRcas() const {
-    return Settings::instance().rcas() && Settings::instance().rcas_strength() > 0.0f && m_frame_width > 0 &&
-           m_frame_height > 0 && m_screen_width > 0 && m_screen_height > 0;
-}
-
-void DKVideoRenderer::updateRcasConstants() {
-    if (!rcasUniformBuffer) {
-        return;
-    }
-
-    const float requestedStrength =
-        std::clamp(Settings::instance().rcas_strength(), 0.0f, 1.0f);
-    if (requestedStrength == m_rcas_strength) {
-        return;
-    }
-
-    RcasConstants rcasConstants = {};
-    populateRcasConstants(rcasConstants, requestedStrength);
-    memcpy(rcasUniformBuffer.getCpuAddr(), &rcasConstants, sizeof(rcasConstants));
-    m_rcas_strength = requestedStrength;
-}
-#endif
-
-void DKVideoRenderer::checkAndInitialize(int width, int height, AVFrame* frame) {
+void DKVideoRenderer::checkAndInitialize(int width, int height,
+                                         AVFrame* frame) {
     if (m_is_initialized)
         return;
 
@@ -369,11 +193,11 @@ void DKVideoRenderer::checkAndInitialize(int width, int height, AVFrame* frame) 
 
     m_frame_width = frame->width;
     m_frame_height = frame->height;
-
     m_screen_width = width;
     m_screen_height = height;
 
-    vctx = (brls::SwitchVideoContext*)brls::Application::getPlatform()->getVideoContext();
+    vctx = (brls::SwitchVideoContext*)brls::Application::getPlatform()
+               ->getVideoContext();
     dev = vctx->getDeko3dDevice();
     queue = vctx->getQueue();
 
@@ -393,7 +217,8 @@ void DKVideoRenderer::checkAndInitialize(int width, int height, AVFrame* frame) 
     // Static draw command buffer
     cmdbuf = dk::CmdBufMaker{dev}.create();
     CMemPool::Handle cmdmem = pool_data->allocate(StaticCmdSize);
-    cmdbuf.addMemory(cmdmem.getMemBlock(), cmdmem.getOffset(), cmdmem.getSize());
+    cmdbuf.addMemory(cmdmem.getMemBlock(), cmdmem.getOffset(),
+                     cmdmem.getSize());
 
     // Dynamic descriptor update command buffer with a tiny ring
     updateCmdbuf = dk::CmdBufMaker{dev}.create();
@@ -403,69 +228,56 @@ void DKVideoRenderer::checkAndInitialize(int width, int height, AVFrame* frame) 
     presentCmdMemRing.allocate(*pool_data, PresentCmdSliceSize);
 #endif
 
-    // Load the shaders
-    vertexShader.load(*pool_code, "romfs:/shaders/basic_vsh.dksh");
-    fragmentShader.load(*pool_code, "romfs:/shaders/texture_fsh.dksh");
+    // Load shaders
+    if (!vertexShader.load(*pool_code, "romfs:/shaders/basic_vsh.dksh")) {
+        brls::Logger::error("{}: Failed to load basic vertex shader",
+                            __PRETTY_FUNCTION__);
+        return;
+    }
+    if (!clarityFragmentShader.load(*pool_code,
+                                    "romfs:/shaders/clarity_fsh.dksh")) {
+        brls::Logger::error("{}: Failed to load clarity fragment shader",
+                            __PRETTY_FUNCTION__);
+        return;
+    }
 #ifdef SUPPORT_UPSCALING
     if (!upscalingFragmentShader.load(*pool_code,
                                       "romfs:/shaders/upscaling_fsh.dksh")) {
-        brls::Logger::warning("{}: Failed to load Switch upscaling shader",
+        brls::Logger::warning("{}: Failed to load Switch EASU shader",
                               __PRETTY_FUNCTION__);
     }
     if (!rcasFragmentShader.load(*pool_code, "romfs:/shaders/rcas_fsh.dksh")) {
         brls::Logger::warning("{}: Failed to load Switch RCAS shader",
                               __PRETTY_FUNCTION__);
     }
-    if (!upscalingPassFragmentShader.load(*pool_code,
-                                          "romfs:/shaders/upscaling_pass_fsh.dksh")) {
-        brls::Logger::warning("{}: Failed to load Switch upscaling pass shader",
-                              __PRETTY_FUNCTION__);
-    }
 #endif
 
-    // Load the vertex buffer
+    // Load the fullscreen quad vertex buffer
     vertexBuffer = pool_data->allocate(sizeof(QuadVertexData), alignof(Vertex));
-    memcpy(vertexBuffer.getCpuAddr(), QuadVertexData.data(), vertexBuffer.getSize());
+    memcpy(vertexBuffer.getCpuAddr(), QuadVertexData.data(),
+           vertexBuffer.getSize());
 
-    // Load the transform buffer
-    transformUniformBuffer =
-        pool_data->allocate(sizeof(Transformation), DK_UNIFORM_BUF_ALIGNMENT);
+    // Allocate uniform buffers
+    clarityUniformBuffer = pool_data->allocate(
+        sizeof(dk_clarity::ClarityUniforms), DK_UNIFORM_BUF_ALIGNMENT);
 #ifdef SUPPORT_UPSCALING
-    easuUniformBuffer =
-        pool_data->allocate(sizeof(EasuConstants), DK_UNIFORM_BUF_ALIGNMENT);
-    ditheringUniformBuffer =
-        pool_data->allocate(sizeof(DitheringConstants), DK_UNIFORM_BUF_ALIGNMENT);
-    rcasUniformBuffer =
-        pool_data->allocate(sizeof(RcasConstants), DK_UNIFORM_BUF_ALIGNMENT);
-
-    EasuConstants easuConstants = {};
-    memcpy(easuUniformBuffer.getCpuAddr(), &easuConstants, sizeof(easuConstants));
-
-    DitheringConstants ditheringConstants = {};
-    ditheringConstants.control[0] = 0.0f;
-    ditheringConstants.control[1] = DefaultDitheringStrength;
-    memcpy(ditheringUniformBuffer.getCpuAddr(), &ditheringConstants,
-           sizeof(ditheringConstants));
-    m_dithering_strength = DefaultDitheringStrength;
-
-    RcasConstants rcasConstants = {};
-    populateRcasConstants(rcasConstants, DefaultRcasStrength);
-    memcpy(rcasUniformBuffer.getCpuAddr(), &rcasConstants, sizeof(rcasConstants));
-    m_rcas_strength = DefaultRcasStrength;
+    easuUniformBuffer = pool_data->allocate(
+        sizeof(dk_clarity::EasuNv12Constants), DK_UNIFORM_BUF_ALIGNMENT);
+    rcasUniformBuffer = pool_data->allocate(sizeof(dk_clarity::RcasConstants),
+                                            DK_UNIFORM_BUF_ALIGNMENT);
 #endif
 
-    // Allocate image indexes for planes
+    // Allocate image descriptor slots (only 3 total: luma, chroma, and optional
+    // 1 intermediate target for 2-pass EASU->RCAS upscale)
     lumaTextureId = vctx->allocateImageIndex();
     chromaTextureId = vctx->allocateImageIndex();
 #ifdef SUPPORT_UPSCALING
-    sourceTextureId = vctx->allocateImageIndex();
     upscalingTextureId = vctx->allocateImageIndex();
-    rcasTextureId = vctx->allocateImageIndex();
 #endif
 
     if (lumaTextureId < 0 || chromaTextureId < 0
 #ifdef SUPPORT_UPSCALING
-        || sourceTextureId < 0 || upscalingTextureId < 0 || rcasTextureId < 0
+        || upscalingTextureId < 0
 #endif
     ) {
         brls::Logger::error("{}: Failed to reserve image descriptor slots",
@@ -479,12 +291,8 @@ void DKVideoRenderer::checkAndInitialize(int width, int height, AVFrame* frame) 
     brls::Logger::debug("{}: Chroma texture ID {}", __PRETTY_FUNCTION__,
                         chromaTextureId);
 #ifdef SUPPORT_UPSCALING
-    brls::Logger::debug("{}: Source texture ID {}", __PRETTY_FUNCTION__,
-                        sourceTextureId);
     brls::Logger::debug("{}: Upscaling texture ID {}", __PRETTY_FUNCTION__,
                         upscalingTextureId);
-    brls::Logger::debug("{}: RCAS texture ID {}", __PRETTY_FUNCTION__,
-                        rcasTextureId);
 #endif
 
     updateFrameLayouts();
@@ -512,64 +320,22 @@ void DKVideoRenderer::updateFrameLayouts() {
 }
 
 #ifdef SUPPORT_UPSCALING
-bool DKVideoRenderer::ensureUpscalingResources() {
-    if (!pool_images || upscalingTextureId < 0 || !upscalingPassFragmentShader ||
-        m_screen_width <= 0 || m_screen_height <= 0) {
+bool DKVideoRenderer::ensureUpscalingTarget(int width, int height) {
+    if (!pool_images || upscalingTextureId < 0 || width <= 0 || height <= 0) {
         return false;
     }
 
-    const bool wantUpscaling = shouldUseUpscaling();
-    if (wantUpscaling &&
-        (sourceTextureId < 0 || !upscalingFragmentShader || !easuUniformBuffer)) {
-        return false;
-    }
-
-    const bool wantRcas = shouldUseRcas() && rcasTextureId >= 0 &&
-                          rcasFragmentShader && rcasUniformBuffer;
-
-    const bool sourceSizeChanged =
-        wantUpscaling &&
-        (m_source_target_width != m_frame_width ||
-         m_source_target_height != m_frame_height);
-    const bool sizeChanged = m_upscaling_target_width != m_screen_width ||
-                             m_upscaling_target_height != m_screen_height;
-    const bool upscalingUsageChanged =
-        wantUpscaling != static_cast<bool>(sourceTargetHandle);
-    const bool rcasUsageChanged = wantRcas != static_cast<bool>(rcasTargetHandle);
-    if (!sizeChanged && !sourceSizeChanged && !upscalingUsageChanged &&
-        !rcasUsageChanged && upscalingTargetHandle) {
+    if (upscalingTargetHandle && m_upscaling_target_width == width &&
+        m_upscaling_target_height == height) {
         return true;
     }
 
-    releaseUpscalingResources();
-
-    if (wantUpscaling) {
-        dk::ImageLayoutMaker{dev}
-            .setType(DkImageType_2D)
-            .setFormat(DkImageFormat_RGBA8_Unorm)
-            .setDimensions(m_frame_width, m_frame_height, 1)
-            .setFlags(DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore |
-                      DkImageFlags_Usage2DEngine)
-            .initialize(sourceTargetLayout);
-
-        sourceTargetHandle = pool_images->allocate(
-            sourceTargetLayout.getSize(), sourceTargetLayout.getAlignment());
-        if (!sourceTargetHandle) {
-            brls::Logger::error("{}: Failed to allocate FSR input target",
-                                __PRETTY_FUNCTION__);
-            return false;
-        }
-
-        sourceTargetImage.initialize(sourceTargetLayout,
-                                     sourceTargetHandle.getMemBlock(),
-                                     sourceTargetHandle.getOffset());
-        sourceTargetDesc.initialize(sourceTargetImage);
-    }
+    releaseUpscalingTarget();
 
     dk::ImageLayoutMaker{dev}
         .setType(DkImageType_2D)
         .setFormat(DkImageFormat_RGBA8_Unorm)
-        .setDimensions(m_screen_width, m_screen_height, 1)
+        .setDimensions(width, height, 1)
         .setFlags(DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore |
                   DkImageFlags_Usage2DEngine)
         .initialize(upscalingTargetLayout);
@@ -587,100 +353,40 @@ bool DKVideoRenderer::ensureUpscalingResources() {
                                     upscalingTargetHandle.getOffset());
     upscalingTargetDesc.initialize(upscalingTargetImage);
 
-    if (wantRcas) {
-        rcasTargetLayout = upscalingTargetLayout;
-        rcasTargetHandle = pool_images->allocate(rcasTargetLayout.getSize(),
-                                                 rcasTargetLayout.getAlignment());
-        if (!rcasTargetHandle) {
-            brls::Logger::warning("{}: Failed to allocate RCAS render target, falling back to EASU-only post pass",
-                                  __PRETTY_FUNCTION__);
-        } else {
-            rcasTargetImage.initialize(rcasTargetLayout,
-                                       rcasTargetHandle.getMemBlock(),
-                                       rcasTargetHandle.getOffset());
-            rcasTargetDesc.initialize(rcasTargetImage);
-        }
-    }
-
     updateCmdMemRing.begin(updateCmdbuf);
-    bool updatedSource = true;
-    if (wantUpscaling && sourceTargetHandle) {
-        updatedSource = vctx->updateImageDescriptor(updateCmdbuf, sourceTextureId,
-                                                    sourceTargetDesc);
-    }
-    const bool updated = vctx->updateImageDescriptor(updateCmdbuf,
-                                                     upscalingTextureId,
-                                                     upscalingTargetDesc);
-    bool updatedRcas = true;
-    if (wantRcas && rcasTargetHandle) {
-        updatedRcas = vctx->updateImageDescriptor(updateCmdbuf, rcasTextureId,
-                                                  rcasTargetDesc);
-    }
-    if ((wantUpscaling && updatedSource) || updated || (wantRcas && updatedRcas)) {
+    const bool updated = vctx->updateImageDescriptor(
+        updateCmdbuf, upscalingTextureId, upscalingTargetDesc);
+    if (updated) {
         vctx->invalidateImageDescriptors(updateCmdbuf);
     }
     queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
 
-    if (wantUpscaling && sourceTargetHandle && !updatedSource) {
-        brls::Logger::error("{}: Failed to bind FSR input descriptor",
-                            __PRETTY_FUNCTION__);
-        releaseUpscalingResources();
-        return false;
-    }
-
     if (!updated) {
-        brls::Logger::error("{}: Failed to bind upscaling render target descriptor",
+        brls::Logger::error("{}: Failed to bind upscaling target descriptor",
                             __PRETTY_FUNCTION__);
-        releaseUpscalingResources();
+        releaseUpscalingTarget();
         return false;
     }
 
-    if (wantRcas && rcasTargetHandle && !updatedRcas) {
-        brls::Logger::warning("{}: Failed to bind RCAS descriptor, falling back to EASU-only post pass",
-                              __PRETTY_FUNCTION__);
-        rcasTargetHandle.destroy();
-        rcasTargetImage = dk::Image{};
-        rcasTargetLayout = dk::ImageLayout{};
-        rcasTargetDesc = dk::ImageDescriptor{};
-    }
-    m_source_target_width = wantUpscaling ? m_frame_width : 0;
-    m_source_target_height = wantUpscaling ? m_frame_height : 0;
-    m_upscaling_target_width = m_screen_width;
-    m_upscaling_target_height = m_screen_height;
+    m_upscaling_target_width = width;
+    m_upscaling_target_height = height;
     return true;
 }
 
-void DKVideoRenderer::releaseUpscalingResources() {
-    sourceTargetHandle.destroy();
-    sourceTargetImage = dk::Image{};
-    sourceTargetLayout = dk::ImageLayout{};
-    sourceTargetDesc = dk::ImageDescriptor{};
+void DKVideoRenderer::releaseUpscalingTarget() {
     upscalingTargetHandle.destroy();
     upscalingTargetImage = dk::Image{};
     upscalingTargetLayout = dk::ImageLayout{};
     upscalingTargetDesc = dk::ImageDescriptor{};
-    rcasTargetHandle.destroy();
-    rcasTargetImage = dk::Image{};
-    rcasTargetLayout = dk::ImageLayout{};
-    rcasTargetDesc = dk::ImageDescriptor{};
-    m_source_target_width = 0;
-    m_source_target_height = 0;
     m_upscaling_target_width = 0;
     m_upscaling_target_height = 0;
-    m_rcas_enabled = false;
 }
 
-bool DKVideoRenderer::submitUpscalingPresentPass() {
-    if ((!m_dithering_enabled && !m_upscaling_enabled && !m_rcas_enabled) ||
-        upscalingTextureId < 0 ||
-        !upscalingTargetHandle || !upscalingPassFragmentShader) {
+bool DKVideoRenderer::submitRcasPresentPass() {
+    if (m_active_plan.mode != dk_clarity::PipelineMode::TwoPassEasuRcas ||
+        upscalingTextureId < 0 || !upscalingTargetHandle ||
+        !rcasFragmentShader || !rcasUniformBuffer) {
         return false;
-    }
-
-    updateDitheringConstants();
-
-    if (m_rcas_enabled) {
-        updateRcasConstants();
     }
 
     dk::Image* framebuffer = vctx->getFramebuffer();
@@ -688,6 +394,8 @@ bool DKVideoRenderer::submitUpscalingPresentPass() {
     if (!framebuffer || !depthBuffer) {
         return false;
     }
+
+    const auto stageStart = PostProcessClock::now();
 
     presentCmdMemRing.begin(presentCmdbuf);
 
@@ -697,7 +405,21 @@ bool DKVideoRenderer::submitUpscalingPresentPass() {
     dk::DepthStencilState depthStencilState;
     dk::ColorState colorState;
     dk::ColorWriteState colorWriteState;
-    int finalTextureId = upscalingTextureId;
+
+    presentCmdbuf.bindRenderTargets(&colorTarget, &depthTarget);
+
+    // Only clear letterbox/pillarbox margins when aspect ratio differs from screen.
+    recordMarginClears(presentCmdbuf, m_active_plan.clearPlan);
+
+    const auto& vr = m_active_plan.clearPlan.videoRect;
+    presentCmdbuf.setViewports(
+        0, {{{static_cast<float>(vr.x), static_cast<float>(vr.y),
+              static_cast<float>(vr.width), static_cast<float>(vr.height),
+              0.0f, 1.0f}}});
+    presentCmdbuf.setScissors(
+        0, {{{static_cast<uint32_t>(vr.x), static_cast<uint32_t>(vr.y),
+              static_cast<uint32_t>(vr.width),
+              static_cast<uint32_t>(vr.height)}}});
 
     presentCmdbuf.bindRasterizerState(rasterizerState);
     presentCmdbuf.bindDepthStencilState(
@@ -711,133 +433,70 @@ bool DKVideoRenderer::submitUpscalingPresentPass() {
     presentCmdbuf.bindVtxAttribState(VertexAttribState);
     presentCmdbuf.bindVtxBufferState(VertexBufferState);
 
-    if (m_rcas_enabled && rcasTextureId >= 0 && rcasTargetHandle &&
-        rcasFragmentShader && rcasUniformBuffer) {
-        const auto sharpeningStageStart = PostProcessClock::now();
-        dk::ImageView rcasTarget{rcasTargetImage};
-
-        presentCmdbuf.bindRenderTargets(&rcasTarget);
-        presentCmdbuf.setViewports(
-            0, {{{0.0f, 0.0f, static_cast<float>(m_screen_width),
-                  static_cast<float>(m_screen_height), 0.0f, 1.0f}}});
-        presentCmdbuf.setScissors(
-            0, {{{0, 0, static_cast<uint32_t>(m_screen_width),
-                  static_cast<uint32_t>(m_screen_height)}}});
-        presentCmdbuf.bindShaders(DkStageFlag_GraphicsMask,
-                                  {vertexShader, rcasFragmentShader});
-        presentCmdbuf.bindTextures(DkStage_Fragment, 0,
-                                   dkMakeTextureHandle(upscalingTextureId, 0));
-        presentCmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
-                                        rcasUniformBuffer.getGpuAddr(),
-                                        rcasUniformBuffer.getSize());
-        presentCmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
-        presentCmdbuf.barrier(DkBarrier_Tiles, DkInvalidateFlags_Image);
-        finalTextureId = rcasTextureId;
-
-        m_video_render_stats_progress.total_sharpening_time +=
-            toMicroseconds(PostProcessClock::now() - sharpeningStageStart);
-        m_video_render_stats_progress.sharpened_frames++;
-    }
-
-    const auto ditheringStageStart = PostProcessClock::now();
-    presentCmdbuf.bindRenderTargets(&colorTarget, &depthTarget);
-    presentCmdbuf.setViewports(
-        0, {{{0.0f, 0.0f, static_cast<float>(m_screen_width),
-              static_cast<float>(m_screen_height), 0.0f, 1.0f}}});
-    presentCmdbuf.setScissors(
-        0, {{{0, 0, static_cast<uint32_t>(m_screen_width),
-              static_cast<uint32_t>(m_screen_height)}}});
     presentCmdbuf.bindShaders(DkStageFlag_GraphicsMask,
-                              {vertexShader, upscalingPassFragmentShader});
+                              {vertexShader, rcasFragmentShader});
     presentCmdbuf.bindTextures(DkStage_Fragment, 0,
-                               dkMakeTextureHandle(finalTextureId, 0));
+                               dkMakeTextureHandle(upscalingTextureId, 0));
     presentCmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
-                                    ditheringUniformBuffer.getGpuAddr(),
-                                    ditheringUniformBuffer.getSize());
+                                    rcasUniformBuffer.getGpuAddr(),
+                                    rcasUniformBuffer.getSize());
+    presentCmdbuf.pushConstants(rcasUniformBuffer.getGpuAddr(),
+                                rcasUniformBuffer.getSize(), 0,
+                                sizeof(m_active_rcas_constants),
+                                &m_active_rcas_constants);
     presentCmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
 
-    if (m_dithering_enabled) {
-        m_video_render_stats_progress.total_dithering_time +=
-            toMicroseconds(PostProcessClock::now() - ditheringStageStart);
-        m_video_render_stats_progress.dithered_frames++;
+    if (m_active_plan.clearPlan.marginCount > 0) {
+        restoreFullscreenViewportScissor(presentCmdbuf, m_screen_width,
+                                         m_screen_height);
     }
 
     queue.submitCommands(presentCmdMemRing.end(presentCmdbuf));
+
+    const uint64_t elapsedUs =
+        toMicroseconds(PostProcessClock::now() - stageStart);
+    m_video_render_stats_progress.total_sharpening_time += elapsedUs;
+    m_video_render_stats_progress.sharpened_frames++;
+    if (m_active_plan.useDebanding) {
+        m_video_render_stats_progress.dithered_frames++;
+    }
     return true;
 }
 #endif
 
 void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
-    AVColorSpace colorSpace = AVCOL_SPC_UNSPECIFIED;
-    bool colorFull = false;
-    getFrameColorInfo(frame, colorSpace, colorFull);
+    dk_clarity::RenderConfig cfg =
+        buildRenderConfig(m_screen_width, m_screen_height, frame);
+    dk_clarity::PipelinePlan plan = dk_clarity::selectPipelinePlan(cfg);
+
 #ifdef SUPPORT_UPSCALING
-    const bool requestedDithering = shouldUseDithering();
-#else
-    const bool requestedDithering = false;
-#endif
-    const bool requestedUpscaling = shouldUseUpscaling();
-#ifdef SUPPORT_UPSCALING
-    const bool requestedRcas = shouldUseRcas();
-#else
-    const bool requestedRcas = false;
-#endif
-    bool useDithering = requestedDithering;
-    bool useUpscaling = requestedUpscaling;
-    bool useRcas = requestedRcas;
-#ifdef SUPPORT_UPSCALING
-    if ((useDithering || useUpscaling || useRcas) && !ensureUpscalingResources()) {
-        brls::Logger::warning("{}: Falling back to direct presentation path",
-                              __PRETTY_FUNCTION__);
-        useDithering = false;
-        useUpscaling = false;
-        useRcas = false;
+    if (plan.mode == dk_clarity::PipelineMode::TwoPassEasuRcas) {
+        const auto& vr = plan.clearPlan.videoRect;
+        const bool rcasReady =
+            static_cast<bool>(rcasFragmentShader) &&
+            static_cast<bool>(rcasUniformBuffer) &&
+            ensureUpscalingTarget(vr.width, vr.height);
+        if (!rcasReady) {
+            brls::Logger::warning(
+                "{}: RCAS resources unavailable, falling back to single-pass EASU",
+                __PRETTY_FUNCTION__);
+            plan.mode = dk_clarity::PipelineMode::SinglePassEasu;
+            plan.passCount = 1;
+            plan.intermediateTargetCount = 0;
+            plan.useRcas = false;
+            releaseUpscalingTarget();
+        }
+    } else {
+        // Zero intermediate RGBA8 targets for 1-pass native/downscale/EASU!
+        releaseUpscalingTarget();
     }
+#else
+    plan.mode = dk_clarity::PipelineMode::SinglePassClarity;
+    plan.passCount = 1;
+    plan.intermediateTargetCount = 0;
+    plan.useEasu = false;
+    plan.useRcas = false;
 #endif
-
-    Transformation displayTransformState = {};
-    const glm::vec3 colorOffset = gl_color_offset(colorFull);
-    const glm::mat3 colorMatrix = gl_color_matrix(colorSpace, colorFull);
-
-    displayTransformState.yuvmat_col0[0] = colorMatrix[0][0];
-    displayTransformState.yuvmat_col0[1] = colorMatrix[0][1];
-    displayTransformState.yuvmat_col0[2] = colorMatrix[0][2];
-    displayTransformState.yuvmat_col0[3] = 0.0f;
-
-    displayTransformState.yuvmat_col1[0] = colorMatrix[1][0];
-    displayTransformState.yuvmat_col1[1] = colorMatrix[1][1];
-    displayTransformState.yuvmat_col1[2] = colorMatrix[1][2];
-    displayTransformState.yuvmat_col1[3] = 0.0f;
-
-    displayTransformState.yuvmat_col2[0] = colorMatrix[2][0];
-    displayTransformState.yuvmat_col2[1] = colorMatrix[2][1];
-    displayTransformState.yuvmat_col2[2] = colorMatrix[2][2];
-    displayTransformState.yuvmat_col2[3] = 0.0f;
-
-    displayTransformState.offset[0] = colorOffset[0];
-    displayTransformState.offset[1] = colorOffset[1];
-    displayTransformState.offset[2] = colorOffset[2];
-    displayTransformState.offset[3] = 0.0f;
-
-    const SourceViewport sourceViewport = getSourceViewport(
-        m_frame_width, m_frame_height, m_screen_width, m_screen_height);
-    setTransformUvData(displayTransformState, sourceViewport, m_frame_width,
-                       m_frame_height);
-
-    Transformation sourceTransformState = displayTransformState;
-    setTransformUvData(
-        sourceTransformState,
-        SourceViewport{0.0f, 0.0f, static_cast<float>(m_frame_width),
-                       static_cast<float>(m_frame_height)},
-        m_frame_width, m_frame_height);
-
-    if (useUpscaling && easuUniformBuffer) {
-        EasuConstants easuConstants = {};
-        populateEasuConstants(easuConstants, sourceViewport, m_frame_width,
-                              m_frame_height, m_screen_width, m_screen_height);
-        memcpy(easuUniformBuffer.getCpuAddr(), &easuConstants,
-               sizeof(easuConstants));
-    }
 
     dk::RasterizerState rasterizerState;
     dk::DepthStencilState depthStencilState;
@@ -856,126 +515,129 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
                 .setStencilTestEnable(false));
         cmdbuf.bindColorState(colorState);
         cmdbuf.bindColorWriteState(colorWriteState);
-        cmdbuf.bindVtxBuffer(0, vertexBuffer.getGpuAddr(), vertexBuffer.getSize());
+        cmdbuf.bindVtxBuffer(0, vertexBuffer.getGpuAddr(),
+                             vertexBuffer.getSize());
         cmdbuf.bindVtxAttribState(VertexAttribState);
         cmdbuf.bindVtxBufferState(VertexBufferState);
     };
 
-    auto bindRenderTarget = [&](dk::Image& image, int width, int height) {
-        dk::ImageView target{image};
+    const auto& vr = plan.clearPlan.videoRect;
+
+#ifdef SUPPORT_UPSCALING
+    if (plan.mode == dk_clarity::PipelineMode::TwoPassEasuRcas) {
+        const dk_clarity::EasuNv12Constants easuConstants =
+            dk_clarity::buildEasuNv12Constants(cfg, plan);
+        m_active_rcas_constants = dk_clarity::buildRcasConstants(plan);
+
+        // Pass 1: Direct NV12 -> exact YUV->RGB -> FSR1 EASU -> upscalingTargetImage
+        // (No intermediate sourceTargetImage, no clearColor needed for opaque draw)
+        dk::ImageView target{upscalingTargetImage};
         cmdbuf.bindRenderTargets(&target);
         cmdbuf.setViewports(
-            0, {{{0.0f, 0.0f, static_cast<float>(width),
-                  static_cast<float>(height), 0.0f, 1.0f}}});
-        cmdbuf.setScissors(
-            0, {{{0, 0, static_cast<uint32_t>(width),
-                  static_cast<uint32_t>(height)}}});
-    };
+            0, {{{0.0f, 0.0f, static_cast<float>(vr.width),
+                  static_cast<float>(vr.height), 0.0f, 1.0f}}});
+        cmdbuf.setScissors(0, {{{0, 0, static_cast<uint32_t>(vr.width),
+                                 static_cast<uint32_t>(vr.height)}}});
 
-    auto drawDecodePass = [&](const Transformation& transformState) {
-        cmdbuf.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
-        bindFullscreenState(fragmentShader);
+        bindFullscreenState(upscalingFragmentShader);
         cmdbuf.bindTextures(DkStage_Fragment, 0,
                             dkMakeTextureHandle(lumaTextureId, 0));
         cmdbuf.bindTextures(DkStage_Fragment, 1,
                             dkMakeTextureHandle(chromaTextureId, 0));
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
-                                 transformUniformBuffer.getGpuAddr(),
-                                 transformUniformBuffer.getSize());
-        cmdbuf.pushConstants(transformUniformBuffer.getGpuAddr(),
-                             transformUniformBuffer.getSize(), 0,
-                             sizeof(transformState), &transformState);
+                                 easuUniformBuffer.getGpuAddr(),
+                                 easuUniformBuffer.getSize());
+        cmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
+                             easuUniformBuffer.getSize(), 0,
+                             sizeof(easuConstants), &easuConstants);
         cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
-    };
 
-#ifdef SUPPORT_UPSCALING
-    if (useUpscaling && sourceTargetHandle && upscalingTargetHandle &&
-        sourceTextureId >= 0 && upscalingFragmentShader && easuUniformBuffer) {
-        bindRenderTarget(sourceTargetImage, m_source_target_width,
-                         m_source_target_height);
-        drawDecodePass(sourceTransformState);
-        // EASU samples a neighbourhood of the source that crosses tiles, so a
-        // same-tile barrier is not enough here.
+        // RCAS samples a cross-tile 5-tap neighborhood, so wait for all fragments
+        // and invalidate image caches before Pass 2 reads upscalingTargetImage.
         cmdbuf.barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+    } else if (plan.mode == dk_clarity::PipelineMode::SinglePassEasu) {
+        const dk_clarity::EasuNv12Constants easuConstants =
+            dk_clarity::buildEasuNv12Constants(cfg, plan);
 
-        bindRenderTarget(upscalingTargetImage, m_upscaling_target_width,
-                         m_upscaling_target_height);
-        cmdbuf.clearColor(0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+        // Single pass: Direct NV12 -> FSR1 EASU + folded IGN -> swapchain
+        recordMarginClears(cmdbuf, plan.clearPlan);
+        cmdbuf.setViewports(
+            0, {{{static_cast<float>(vr.x), static_cast<float>(vr.y),
+                  static_cast<float>(vr.width), static_cast<float>(vr.height),
+                  0.0f, 1.0f}}});
+        cmdbuf.setScissors(
+            0, {{{static_cast<uint32_t>(vr.x), static_cast<uint32_t>(vr.y),
+                  static_cast<uint32_t>(vr.width),
+                  static_cast<uint32_t>(vr.height)}}});
+
         bindFullscreenState(upscalingFragmentShader);
         cmdbuf.bindTextures(DkStage_Fragment, 0,
-                            dkMakeTextureHandle(sourceTextureId, 0));
+                            dkMakeTextureHandle(lumaTextureId, 0));
+        cmdbuf.bindTextures(DkStage_Fragment, 1,
+                            dkMakeTextureHandle(chromaTextureId, 0));
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  easuUniformBuffer.getGpuAddr(),
                                  easuUniformBuffer.getSize());
+        cmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
+                             easuUniformBuffer.getSize(), 0,
+                             sizeof(easuConstants), &easuConstants);
         cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
-    } else if (useDithering || useRcas) {
-        bindRenderTarget(upscalingTargetImage, m_upscaling_target_width,
-                         m_upscaling_target_height);
-        drawDecodePass(displayTransformState);
-    } else {
-        drawDecodePass(displayTransformState);
+
+        if (plan.clearPlan.marginCount > 0) {
+            restoreFullscreenViewportScissor(cmdbuf, m_screen_width,
+                                             m_screen_height);
+        }
+    } else
+#endif
+    {
+        const dk_clarity::ClarityUniforms clarityUniforms =
+            dk_clarity::buildClarityUniforms(cfg, plan);
+
+        // Single pass: Direct NV12 -> clarity_fsh (downscale/edge-chroma/CAS/IGN)
+        // directly to the already-bound swapchain framebuffer (0 intermediate targets!)
+        recordMarginClears(cmdbuf, plan.clearPlan);
+        cmdbuf.setViewports(
+            0, {{{static_cast<float>(vr.x), static_cast<float>(vr.y),
+                  static_cast<float>(vr.width), static_cast<float>(vr.height),
+                  0.0f, 1.0f}}});
+        cmdbuf.setScissors(
+            0, {{{static_cast<uint32_t>(vr.x), static_cast<uint32_t>(vr.y),
+                  static_cast<uint32_t>(vr.width),
+                  static_cast<uint32_t>(vr.height)}}});
+
+        bindFullscreenState(clarityFragmentShader);
+        cmdbuf.bindTextures(DkStage_Fragment, 0,
+                            dkMakeTextureHandle(lumaTextureId, 0));
+        cmdbuf.bindTextures(DkStage_Fragment, 1,
+                            dkMakeTextureHandle(chromaTextureId, 0));
+        cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
+                                 clarityUniformBuffer.getGpuAddr(),
+                                 clarityUniformBuffer.getSize());
+        cmdbuf.pushConstants(clarityUniformBuffer.getGpuAddr(),
+                             clarityUniformBuffer.getSize(), 0,
+                             sizeof(clarityUniforms), &clarityUniforms);
+        cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
+
+        if (plan.clearPlan.marginCount > 0) {
+            restoreFullscreenViewportScissor(cmdbuf, m_screen_width,
+                                             m_screen_height);
+        }
     }
 
-    if (useUpscaling || useDithering || useRcas) {
-        // The post-process pass is submitted right after this list with no
-        // fence in between. DkBarrier_Tiles only orders same-tile reads (like a
-        // Vulkan subpass); RCAS and the filtered present pass sample across
-        // tiles, so wait for all fragments. Still much cheaper than the old
-        // fence signal+wait, which drained the whole GPU.
-        cmdbuf.barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
-    }
-#else
-    drawDecodePass(displayTransformState);
-#endif
     cmdlist = cmdbuf.finishList();
-
-    m_color_space = colorSpace;
-    m_color_full = colorFull;
-    m_dithering_enabled = useDithering;
-    m_upscaling_enabled = useUpscaling;
-    m_dithering_requested = requestedDithering;
-    m_upscaling_requested = requestedUpscaling;
-    m_rcas_requested = requestedRcas;
-#ifdef SUPPORT_UPSCALING
-    m_rcas_enabled = useRcas && rcasTargetHandle && rcasFragmentShader &&
-                     rcasUniformBuffer;
-#endif
+    m_active_config = cfg;
+    m_active_plan = plan;
 }
 
 void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
-    AVColorSpace colorSpace = AVCOL_SPC_UNSPECIFIED;
-    bool colorFull = false;
-    getFrameColorInfo(frame, colorSpace, colorFull);
+    const dk_clarity::RenderConfig requested =
+        buildRenderConfig(width, height, frame);
+    if (configsEqual(requested, m_active_config)) {
+        return;
+    }
 
     const bool frameSizeChanged =
         m_frame_width != frame->width || m_frame_height != frame->height;
-    const bool screenSizeChanged =
-        m_screen_width != width || m_screen_height != height;
-    const bool colorChanged =
-        m_color_space != static_cast<int>(colorSpace) || m_color_full != colorFull;
-#ifdef SUPPORT_UPSCALING
-    const bool requestedDithering =
-        Settings::instance().dithering() && frame->width > 0 && frame->height > 0 &&
-        width > 0 && height > 0;
-#else
-    const bool requestedDithering = false;
-#endif
-    const bool requestedUpscaling =
-        Settings::instance().upscaling() && frame->width > 0 && frame->height > 0 &&
-        width > 0 && height > 0 &&
-        (width > frame->width || height > frame->height);
-    const bool requestedRcas =
-        Settings::instance().rcas() && Settings::instance().rcas_strength() > 0.0f &&
-        frame->width > 0 && frame->height > 0 &&
-        width > 0 && height > 0;
-    const bool ditheringChanged = m_dithering_requested != requestedDithering;
-    const bool upscalingChanged = m_upscaling_requested != requestedUpscaling;
-    const bool rcasChanged = m_rcas_requested != requestedRcas;
-
-    if (!frameSizeChanged && !screenSizeChanged && !colorChanged &&
-        !ditheringChanged && !upscalingChanged && !rcasChanged) {
-        return;
-    }
 
     queue.waitIdle();
 
@@ -1000,15 +662,15 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
     uint32_t handle = av_nvtegra_map_get_handle(map);
     void* cpuAddr = av_nvtegra_map_get_addr(map);
     uint32_t size = av_nvtegra_map_get_size(map);
-    uint32_t chromaOffset = static_cast<uint32_t>(frame->data[1] - frame->data[0]);
+    uint32_t chromaOffset =
+        static_cast<uint32_t>(frame->data[1] - frame->data[0]);
 
     int mappingIndex = -1;
     if (currentMappingIndex >= 0 &&
         currentMappingIndex < static_cast<int>(frameMappings.size())) {
         const auto& currentMapping = frameMappings[currentMappingIndex];
         if (currentMapping.handle == handle &&
-            currentMapping.cpuAddr == cpuAddr &&
-            currentMapping.size == size &&
+            currentMapping.cpuAddr == cpuAddr && currentMapping.size == size &&
             currentMapping.chromaOffset == chromaOffset) {
             return;
         }
@@ -1047,15 +709,15 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
         frameMappings.emplace_back(std::move(mapping));
         mappingIndex = static_cast<int>(frameMappings.size()) - 1;
 
-        brls::Logger::debug("{}: Added mapping for handle {}", __PRETTY_FUNCTION__,
-                            handle);
+        brls::Logger::debug("{}: Added mapping for handle {}",
+                            __PRETTY_FUNCTION__, handle);
     }
 
     updateCmdMemRing.begin(updateCmdbuf);
 
     auto& active = frameMappings[mappingIndex];
-    const bool updatedLuma =
-        vctx->updateImageDescriptor(updateCmdbuf, lumaTextureId, active.lumaDesc);
+    const bool updatedLuma = vctx->updateImageDescriptor(
+        updateCmdbuf, lumaTextureId, active.lumaDesc);
     const bool updatedChroma = vctx->updateImageDescriptor(
         updateCmdbuf, chromaTextureId, active.chromaDesc);
 
@@ -1080,6 +742,9 @@ void DKVideoRenderer::invalidateHardwareResources() {
     // longer describing the memory the GPU samples, which faults the GPU
     // (orange screen, #306). Drop them all; updateFrameMapping() rebuilds the
     // one the next frame needs, as it does when the frame size changes.
+    if (vctx != nullptr) {
+        vctx->setSkipNextClear(false);
+    }
     queue.waitIdle();
     frameMappings.clear();
     currentMappingIndex = -1;
@@ -1101,19 +766,9 @@ void DKVideoRenderer::releaseImageSlots() {
     }
 
 #ifdef SUPPORT_UPSCALING
-    if (sourceTextureId >= 0) {
-        vctx->freeImageIndex(sourceTextureId);
-        sourceTextureId = -1;
-    }
-
     if (upscalingTextureId >= 0) {
         vctx->freeImageIndex(upscalingTextureId);
         upscalingTextureId = -1;
-    }
-
-    if (rcasTextureId >= 0) {
-        vctx->freeImageIndex(rcasTextureId);
-        rcasTextureId = -1;
     }
 #endif
 }
@@ -1121,8 +776,8 @@ void DKVideoRenderer::releaseImageSlots() {
 int frames = 0;
 uint64_t timeCount = 0;
 
-void DKVideoRenderer::draw(NVGcontext* vg, int width, int height, AVFrame* frame,
-                           int imageFormat) {
+void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
+                           AVFrame* frame, int imageFormat) {
     checkAndInitialize(width, height, frame);
     if (!m_is_initialized) {
         return;
@@ -1131,7 +786,8 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height, AVFrame* frame
     uint64_t before_render = LiGetMillis();
 
     if (!m_video_render_stats_progress.rendered_frames) {
-        m_video_render_stats_progress.measurement_start_timestamp = before_render;
+        m_video_render_stats_progress.measurement_start_timestamp =
+            before_render;
     }
 
     updateRenderState(width, height, frame);
@@ -1139,37 +795,50 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height, AVFrame* frame
 
     if (cmdlist != 0) {
 #ifdef SUPPORT_UPSCALING
-        if (m_dithering_enabled || m_upscaling_enabled || m_rcas_enabled) {
+        if (m_active_plan.mode == dk_clarity::PipelineMode::TwoPassEasuRcas) {
             const auto postProcessStart = PostProcessClock::now();
             const auto upscalingStageStart = PostProcessClock::now();
-            // Same queue, so the post-process pass runs after this list; the
-            // barrier at the end of the list (see recordStaticCommands) makes
-            // its output visible to the texture reads. A fence signal+wait here
-            // only drained the GPU.
+
+            // Pass 1 (NV12 -> EASU -> upscalingTargetImage) with fragment
+            // barrier at end of cmdlist.
             queue.submitCommands(cmdlist);
 
-            if (m_upscaling_enabled) {
-                m_video_render_stats_progress.total_upscaling_time +=
-                    toMicroseconds(PostProcessClock::now() - upscalingStageStart);
-                m_video_render_stats_progress.upscaled_frames++;
-            }
+            m_video_render_stats_progress.total_upscaling_time +=
+                toMicroseconds(PostProcessClock::now() - upscalingStageStart);
+            m_video_render_stats_progress.upscaled_frames++;
 
-            const bool submittedPostProcess = submitUpscalingPresentPass();
+            // Pass 2 (upscalingTargetImage -> RCAS + IGN -> swapchain)
+            const bool submittedPresent = submitRcasPresentPass();
+            if (m_active_plan.clearPlan.skipFullClear) {
+                vctx->setSkipNextClear(true);
+            }
             vctx->queueFlush();
 
-            if (submittedPostProcess) {
+            if (submittedPresent) {
                 m_video_render_stats_progress.total_post_process_time +=
                     toMicroseconds(PostProcessClock::now() - postProcessStart);
                 m_video_render_stats_progress.post_processed_frames++;
             }
         } else {
+            const auto singlePassStart = PostProcessClock::now();
             queue.submitCommands(cmdlist);
-            // Start the GPU on the video now instead of when the UI frame
-            // is submitted at the end of the draw.
+            if (m_active_plan.clearPlan.skipFullClear) {
+                vctx->setSkipNextClear(true);
+            }
+            // Start the GPU on the video now instead of waiting until UI endFrame.
             vctx->queueFlush();
+
+            if (m_active_plan.useEasu) {
+                m_video_render_stats_progress.total_upscaling_time +=
+                    toMicroseconds(PostProcessClock::now() - singlePassStart);
+                m_video_render_stats_progress.upscaled_frames++;
+            }
         }
 #else
         queue.submitCommands(cmdlist);
+        if (m_active_plan.clearPlan.skipFullClear) {
+            vctx->setSkipNextClear(true);
+        }
         vctx->queueFlush();
 #endif
     }
@@ -1242,4 +911,4 @@ VideoRenderStats* DKVideoRenderer::video_render_stats() {
     return &m_video_render_stats_cache;
 }
 
-#endif
+#endif // defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)

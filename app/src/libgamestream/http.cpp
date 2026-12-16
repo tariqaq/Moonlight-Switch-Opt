@@ -62,11 +62,7 @@ static int _cancel_curl(void* clientp, curl_off_t, curl_off_t, curl_off_t,
 int http_init(const std::string& key_directory) {
     if (!curlGlobalInit) {
 #if LIBCURL_VERSION_NUM >= 0x075600
-#ifdef USE_OPENSSL_CRYPTO
-        curl_global_sslset(CURLSSLBACKEND_OPENSSL, NULL, NULL);
-#elif USE_MBEDTLS_CRYPTO
         curl_global_sslset(CURLSSLBACKEND_MBEDTLS, NULL, NULL);
-#endif
 #endif
         curl_global_init(CURL_GLOBAL_ALL);
         brls::Logger::info("Curl: {}", curl_version());

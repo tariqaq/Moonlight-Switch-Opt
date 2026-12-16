@@ -4,7 +4,6 @@
 
 namespace ffmpeg::decoder {
 
-#if defined(PLATFORM_SWITCH) && defined(BOREALIS_USE_DEKO3D)
 AVHWDeviceType deko3dHardwareDeviceType() {
     return AV_HWDEVICE_TYPE_NVTEGRA;
 }
@@ -26,6 +25,5 @@ bool useDeko3DZeroCopyHolder(bool hw_decode_active) {
 bool useDeko3DDirectHardwareFrames() {
     return true;
 }
-#endif
 
 } // namespace ffmpeg::decoder

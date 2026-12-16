@@ -1,4 +1,3 @@
-#ifdef __SWITCH__
 #include "halfcon_mapping_view.hpp"
 
 #include <algorithm>
@@ -122,11 +121,7 @@ HalfConMappingView::HalfConMappingView()
     setGrow(1);
     setPaddingLeft(24);
     setPaddingRight(24);
-#ifdef __SWITCH2__
-    constexpr bool second = true;
-#else
     constexpr bool second = false;
-#endif
     auto* columns = new Box(Axis::ROW);
     columns->setGrow(1);
     addView(columns);
@@ -186,4 +181,3 @@ HalfConMappingView::HalfConMappingView()
 }
 
 HalfConMappingView::~HalfConMappingView() { Settings::instance().save(); }
-#endif

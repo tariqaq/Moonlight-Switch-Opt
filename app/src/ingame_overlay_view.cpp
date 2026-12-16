@@ -5,17 +5,15 @@
 //  Created by Даниил Виноградов on 29.05.2021.
 //
 
-#ifdef PLATFORM_SWITCH
 #include <borealis/platforms/switch/switch_input.hpp>
-#endif
 
-#include "helper.hpp"
+#include "AVFrameHolder.hpp"
 #include "MouseScrollSettings.hpp"
 #include "SystemButtonSettings.hpp"
+#include "button_selecting_dialog.hpp"
+#include "helper.hpp"
 #include "ingame_overlay_view.hpp"
 #include "streaming_input_overlay.hpp"
-#include "button_selecting_dialog.hpp"
-#include "UpscalingSupport.hpp"
 
 #include <cmath>
 #include <iomanip>
@@ -45,11 +43,11 @@ void updateStrengthControl(BooleanSliderCell* cell,
     cell->setValueText(enabled ? detailText : "");
 }
 
-float sliderProgressToDitheringStrength(float progress) {
+float sliderProgressToDebandingStrength(float progress) {
     return static_cast<float>(int(progress * 9.0f + 0.5f) + 1);
 }
 
-float ditheringStrengthToSliderProgress(float strength) {
+float debandingStrengthToSliderProgress(float strength) {
     if (strength < 1.0f)
         strength = 1.0f;
     else if (strength > 10.0f)
@@ -58,14 +56,14 @@ float ditheringStrengthToSliderProgress(float strength) {
     return (strength - 1.0f) / 9.0f;
 }
 
-std::string getDitheringStrengthText(float strength) {
+std::string getDebandingStrengthText(float strength) {
     return std::to_string(int(strength));
 }
 
-std::string getRcasStrengthText(float strength) {
-    return std::to_string(int(strength * 100.0f)) + "%";
+std::string getSharpnessText(float strength) {
+    return std::to_string(int(strength * 100.0f + 0.5f)) + "%";
 }
-}
+} // namespace
 
 bool debug = false;
 
@@ -81,12 +79,16 @@ IngameOverlay::IngameOverlay(StreamingView* streamView)
 
     addGestureRecognizer(
         new TapGestureRecognizer([this](TapGestureStatus status, Sound* sound) {
+            (void)sound;
             if (status.state == GestureState::END)
                 this->dismiss();
         }));
 
     applet->addGestureRecognizer(new TapGestureRecognizer(
-        [](TapGestureStatus status, Sound* sound) {}));
+        [](TapGestureStatus status, Sound* sound) {
+            (void)status;
+            (void)sound;
+        }));
 
     getAppletFrameItem()->title =
         streamView->getHost().hostname + ": " + streamView->getApp().name;
@@ -101,12 +103,14 @@ LogoutTab::LogoutTab(StreamingView* streamView) : streamView(streamView) {
 
     disconnect->setText("streaming/disconnect"_i18n);
     disconnect->registerClickAction([this, streamView](View* view) {
+        (void)view;
         this->dismiss([streamView] { streamView->terminate(false); });
         return true;
     });
 
     terminateButton->setText("streaming/terminate"_i18n);
     terminateButton->registerClickAction([this, streamView](View* view) {
+        (void)view;
         this->dismiss([streamView] { streamView->terminate(true); });
         return true;
     });
@@ -120,6 +124,7 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
     setupButtonsSelectorCell(guideKeyButtons,
                              Settings::instance().guide_key_options().buttons);
     guideKeyButtons->registerClickAction([this](View* view) {
+        (void)view;
         ButtonSelectingDialog* dialog = ButtonSelectingDialog::create(
             "settings/guide_key_setup_message"_i18n, [this](auto buttons) {
                 auto options = Settings::instance().guide_key_options();
@@ -132,40 +137,39 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
         return true;
     });
 
-#ifndef PLATFORM_SWITCH
-    guideBySystemButton->removeFromSuperView();
-#else
     guideBySystemButton->init(
         "settings/use_system_button"_i18n,
         systemButtonOptions(),
-        (int) Settings::instance().get_guide_system_button(), [this](int value) {
-            if (value != 0 && Settings::instance().get_overlay_system_button() == (ButtonOverrideType) value) {
-                brls::sync([this, value](){
-                    showError("settings/system_button_duplication_error"_i18n, [](){});
+        (int)Settings::instance().get_guide_system_button(), [this](int value) {
+            if (value != 0 && Settings::instance().get_overlay_system_button() == (ButtonOverrideType)value) {
+                brls::sync([]() {
+                    showError("settings/system_button_duplication_error"_i18n, []() {});
                 });
-                guideBySystemButton->setSelection((int) Settings::instance().get_guide_system_button(), true);
+                guideBySystemButton->setSelection(
+                    (int)Settings::instance().get_guide_system_button(), true);
                 return;
             }
 
-            Settings::instance().set_guide_system_button((ButtonOverrideType) value);
+            Settings::instance().set_guide_system_button((ButtonOverrideType)value);
 
-            auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE ?
-                Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
+            auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE
+                             ? Application::getTheme()["brls/text_disabled"]
+                             : Application::getTheme()["brls/accent"];
             guideBySystemButton->setDetailTextColor(color);
         });
-    auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE ?
-         Application::getTheme()["brls/text_disabled"] : Application::getTheme()["brls/accent"];
+    auto color = Settings::instance().get_guide_system_button() == ButtonOverrideType::NONE
+                     ? Application::getTheme()["brls/text_disabled"]
+                     : Application::getTheme()["brls/accent"];
     guideBySystemButton->setDetailTextColor(color);
-#endif
 
     volumeHeader->setSubtitle(
         std::to_string(Settings::instance().get_volume()) + "%");
     float amplification =
         Settings::instance().get_volume_amplification() ? 500.0f : 100.0f;
-    float progress = (float) Settings::instance().get_volume() / amplification;
+    float progress = (float)Settings::instance().get_volume() / amplification;
     volumeSlider->getProgressEvent()->subscribe(
-        [this, amplification](float progress) {
-            int volume = int(progress * amplification);
+        [this, amplification](float value) {
+            int volume = int(value * amplification);
             Settings::instance().set_volume(volume);
             volumeHeader->setSubtitle(std::to_string(volume) + "%");
         });
@@ -181,7 +185,7 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
     rumbleForceSlider->setProgress(rumbleForceProgress);
 
     float mouseProgress =
-        ((float) Settings::instance().get_mouse_speed_multiplier() / 100.0f);
+        ((float)Settings::instance().get_mouse_speed_multiplier() / 100.0f);
     mouseSlider->getProgressEvent()->subscribe([this](float value) {
         float multiplier = value * 1.5f + 0.5f;
         std::stringstream stream;
@@ -194,9 +198,9 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
 
     inputOverlayButton->setText("streaming/mouse_input"_i18n);
     inputOverlayButton->registerClickAction([this](View* view) {
+        (void)view;
         this->dismiss([this]() {
-            auto* overlay =
-                new StreamingInputOverlay(this->streamView);
+            auto* overlay = new StreamingInputOverlay(this->streamView);
             Application::pushActivity(new Activity(overlay));
         });
         return true;
@@ -240,117 +244,97 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
         }
     });
 
-    touchscreenMouseMode->init("settings/touchscreen_mouse_mode"_i18n,
-                               Settings::instance().touchscreen_mouse_mode(),
-                               [](bool value) {
-                                   Settings::instance().set_touchscreen_mouse_mode(value);
-                               });
-    
-    swapStickToDpad->init("settings/swap_stick_to_dpad"_i18n, Settings::instance().swap_joycon_stick_to_dpad(),
-                          [](bool value) { Settings::instance().set_swap_joycon_stick_to_dpad(value); });
+    touchscreenMouseMode->init(
+        "settings/touchscreen_mouse_mode"_i18n,
+        Settings::instance().touchscreen_mouse_mode(),
+        [](bool value) { Settings::instance().set_touchscreen_mouse_mode(value); });
 
-    onscreenLogButton->init("streaming/show_logs"_i18n,
-                            Settings::instance().write_log(), [](bool value) {
-                                Settings::instance().set_write_log(value);
-                                brls::Application::enableDebuggingView(value);
-                            });
+    swapStickToDpad->init(
+        "settings/swap_stick_to_dpad"_i18n,
+        Settings::instance().swap_joycon_stick_to_dpad(),
+        [](bool value) { Settings::instance().set_swap_joycon_stick_to_dpad(value); });
 
-    debugButton->init("settings/stream_stats"_i18n,
-                      {"hints/off"_i18n, "settings/stream_stats_compact"_i18n,
-                       "settings/stream_stats_detailed"_i18n},
-                      (int)Settings::instance().stream_stats_mode(),
-                      [](int selected) {
-                          Settings::instance().set_stream_stats_mode(
-                              (StreamStatsMode)selected);
-                      });
+    auto updateSharpnessVisibility = [this](ClarityMode mode) {
+        const auto visibility =
+            mode == ClarityMode::OFF ? brls::Visibility::GONE
+                                     : brls::Visibility::VISIBLE;
+        sharpnessHeader->setVisibility(visibility);
+        sharpnessSlider->setVisibility(visibility);
+    };
 
-#ifdef __SWITCH2__
-    powerProfileButton->init("settings/power"_i18n,
-                             {"settings/power_auto"_i18n, "settings/power_battery_saver"_i18n,
-                              "settings/power_performance"_i18n},
-                             (int)Settings::instance().power_profile(),
-                             [](int selected) {
-                                 Settings::instance().set_power_profile((PowerProfile)selected);
-                             });
-#else
-    powerProfileButton->removeFromSuperView(true);
-#endif
-
-#ifdef SUPPORT_UPSCALING
-    if (!isVideoUpscalingSupported()) {
-        imageAdjustmentsHeader->removeFromSuperView(true);
-        ditheringButton->removeFromSuperView(true);
-        upscalingButton->removeFromSuperView(true);
-        upscalingModeButton->removeFromSuperView(true);
-        rcasButton->removeFromSuperView(true);
-    } else {
-        auto updateDitheringControls = [this](bool enabled) {
-            updateStrengthControl(ditheringButton, enabled,
-                                  getDitheringStrengthText(
-                                      Settings::instance().dithering_strength()));
-        };
-        auto updateRcasControls = [this](bool enabled) {
-            updateStrengthControl(rcasButton, enabled,
-                                  getRcasStrengthText(
-                                      Settings::instance().rcas_strength()));
-        };
-
-        ditheringButton->init(
-            "settings/dithering"_i18n, Settings::instance().dithering(),
-            [updateDitheringControls](bool value) {
-                Settings::instance().set_dithering(value);
-                updateDitheringControls(value);
-            });
-
-        const float ditheringStrength = Settings::instance().dithering_strength();
-        ditheringButton->getProgressEvent()->subscribe([this](float value) {
-            const float strength = sliderProgressToDitheringStrength(value);
-            Settings::instance().set_dithering_strength(strength);
-            updateStrengthControl(ditheringButton,
-                                  Settings::instance().dithering(),
-                                  getDitheringStrengthText(strength));
+    clarityModeButton->init(
+        "settings/clarity_mode"_i18n,
+        {"hints/off"_i18n, "settings/clarity_balanced"_i18n,
+         "settings/clarity_crisp"_i18n},
+        static_cast<int>(Settings::instance().clarity_mode()),
+        [updateSharpnessVisibility](int selected) {
+            const auto mode = static_cast<ClarityMode>(selected);
+            Settings::instance().set_clarity_mode(mode);
+            updateSharpnessVisibility(mode);
         });
-        ditheringButton->setProgress(
-            ditheringStrengthToSliderProgress(ditheringStrength));
-        updateDitheringControls(Settings::instance().dithering());
 
-#if defined(PLATFORM_APPLE) && !defined(PLATFORM_TVOS)
-        upscalingButton->removeFromSuperView(true);
-        upscalingModeButton->init(
-            "settings/upscaling"_i18n,
-            {"hints/off"_i18n, "MetalFX", "FSR1"},
-            (int)Settings::instance().upscaling_mode(),
-            [](int value) { Settings::instance().set_upscaling_mode((UpscalingMode)value); });
-#else
-        upscalingModeButton->removeFromSuperView(true);
-        upscalingButton->init(
-            "settings/upscaling"_i18n, Settings::instance().upscaling(),
-            [](bool value) { Settings::instance().set_upscaling(value); });
-#endif
-        rcasButton->init(
-            "settings/rcas_sharpening"_i18n, Settings::instance().rcas(),
-            [updateRcasControls](bool value) {
-                Settings::instance().set_rcas(value);
-                updateRcasControls(value);
-            });
+    const float sharpnessValue = Settings::instance().sharpness();
+    sharpnessHeader->setSubtitle(getSharpnessText(sharpnessValue));
+    sharpnessSlider->getProgressEvent()->subscribe([this](float value) {
+        Settings::instance().set_sharpness(value);
+        sharpnessHeader->setSubtitle(getSharpnessText(value));
+    });
+    sharpnessSlider->setProgress(sharpnessValue);
+    updateSharpnessVisibility(Settings::instance().clarity_mode());
 
-        const float rcasStrength = Settings::instance().rcas_strength();
-        rcasButton->getProgressEvent()->subscribe([this](float value) {
-            Settings::instance().set_rcas_strength(value);
-            updateStrengthControl(rcasButton,
-                                  Settings::instance().rcas(),
-                                  getRcasStrengthText(value));
+    auto updateDebandingControls = [this](bool enabled) {
+        updateStrengthControl(
+            debandingButton, enabled,
+            getDebandingStrengthText(Settings::instance().debanding_strength()));
+    };
+
+    debandingButton->init(
+        "settings/debanding"_i18n, Settings::instance().debanding(),
+        [updateDebandingControls](bool value) {
+            Settings::instance().set_debanding(value);
+            updateDebandingControls(value);
         });
-        rcasButton->setProgress(rcasStrength);
-        updateRcasControls(Settings::instance().rcas());
-    }
-#else
-    imageAdjustmentsHeader->removeFromSuperView(true);
-    ditheringButton->removeFromSuperView(true);
-    upscalingButton->removeFromSuperView(true);
-    upscalingModeButton->removeFromSuperView(true);
-    rcasButton->removeFromSuperView(true);
-#endif
+    const float debandingStrength = Settings::instance().debanding_strength();
+    debandingButton->getProgressEvent()->subscribe([this](float value) {
+        const float strength = sliderProgressToDebandingStrength(value);
+        Settings::instance().set_debanding_strength(strength);
+        updateStrengthControl(debandingButton, Settings::instance().debanding(),
+                              getDebandingStrengthText(strength));
+    });
+    debandingButton->setProgress(debandingStrengthToSliderProgress(debandingStrength));
+    updateDebandingControls(Settings::instance().debanding());
+
+    upscalingButton->init(
+        "settings/upscaling"_i18n, Settings::instance().upscaling(),
+        [](bool value) { Settings::instance().set_upscaling(value); });
+
+    framePacingModeButton->init(
+        "settings/frame_pacing_mode"_i18n,
+        {"settings/frame_pacing_low_latency"_i18n,
+         "settings/frame_pacing_smooth"_i18n},
+        static_cast<int>(Settings::instance().frame_pacing_mode()),
+        [](int selected) {
+            const auto mode = static_cast<FramePacingMode>(selected);
+            Settings::instance().set_frame_pacing_mode(mode);
+            AVFrameHolder::instance().setLowLatencyMode(
+                mode == FramePacingMode::ULTRA_LOW_LATENCY);
+        });
+
+    onscreenLogButton->init(
+        "streaming/show_logs"_i18n,
+        Settings::instance().write_log(), [](bool value) {
+            Settings::instance().set_write_log(value);
+            brls::Application::enableDebuggingView(value);
+        });
+
+    debugButton->init(
+        "settings/stream_stats"_i18n,
+        {"hints/off"_i18n, "settings/stream_stats_compact"_i18n,
+         "settings/stream_stats_detailed"_i18n},
+        (int)Settings::instance().stream_stats_mode(),
+        [](int selected) {
+            Settings::instance().set_stream_stats_mode((StreamStatsMode)selected);
+        });
 }
 
 OptionsTab::~OptionsTab() { Settings::instance().save(); }
@@ -359,7 +343,7 @@ std::string
 OptionsTab::getTextFromButtons(std::vector<ControllerButton> buttons) {
     std::string buttonsText;
     if (!buttons.empty()) {
-        for (int i = 0; i < buttons.size(); i++) {
+        for (size_t i = 0; i < buttons.size(); i++) {
             buttonsText += brls::Hint::getKeyIcon(buttons[i], true);
             if (i < buttons.size() - 1)
                 buttonsText += " + ";
@@ -377,7 +361,8 @@ OptionsTab::getColorFromButtons(const std::vector<brls::ControllerButton>& butto
                            : theme["brls/list/listItem_value_color"];
 }
 
-void OptionsTab::setupButtonsSelectorCell(brls::DetailCell* cell, const std::vector<ControllerButton>& buttons) {
+void OptionsTab::setupButtonsSelectorCell(
+    brls::DetailCell* cell, const std::vector<ControllerButton>& buttons) {
     cell->setDetailText(getTextFromButtons(buttons));
     cell->setDetailTextColor(getColorFromButtons(buttons));
 }

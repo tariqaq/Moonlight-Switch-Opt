@@ -3,14 +3,18 @@
 layout (location = 0) in vec2 vTextureCoord;
 layout (location = 0) out vec4 outColor;
 
-layout (binding = 0) uniform sampler2D inputTexture;
+layout (binding = 0) uniform sampler2D plane0; // NV12 Luma (R8_Unorm)
+layout (binding = 1) uniform sampler2D plane1; // NV12 Chroma (RG8_Unorm)
 
-layout (std140, binding = 0) uniform EasuConstants
+layout (std140, binding = 0) uniform EasuNv12Constants
 {
+    mat3 yuvmat;      // Exact BT.601 / BT.709 / BT.2020 (limited/full)
+    vec4 offset_pad;  // xyz = YUV offset, w = unused
     uvec4 con0;
     uvec4 con1;
     uvec4 con2;
     uvec4 con3;
+    vec4 dest_dither; // xy = destOrigin, z = ditherEnabled, w = ditherStrength
 } u;
 
 float APrxLoRcpF1(float a)
@@ -43,15 +47,35 @@ vec3 AMin3F3(vec3 x, vec3 y, vec3 z)
     return min(x, min(y, z));
 }
 
+float interleavedGradientNoise(vec2 pos)
+{
+    return fract(52.9829189 * fract(dot(pos, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 applyIgnDeband(vec3 rgb, float strength)
+{
+    float maxCh = max(rgb.r, max(rgb.g, rgb.b));
+    float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
+    float noise = interleavedGradientNoise(gl_FragCoord.xy);
+    rgb += ((strength / 255.0) * noise - (strength / 510.0)) * blackGuard;
+    return rgb;
+}
+
 ivec2 FsrEasuClampCoord(ivec2 p)
 {
-    ivec2 size = textureSize(inputTexture, 0);
+    ivec2 size = textureSize(plane0, 0);
     return clamp(p, ivec2(0), size - ivec2(1));
 }
 
 vec3 FsrEasuLoadF(ivec2 p)
 {
-    return texelFetch(inputTexture, FsrEasuClampCoord(p), 0).rgb;
+    ivec2 cp = FsrEasuClampCoord(p);
+    float y = texelFetch(plane0, cp, 0).r;
+    vec2 invSize = uintBitsToFloat(u.con1.xy);
+    vec2 uv = (vec2(cp) + vec2(0.5)) * invSize;
+    vec2 cbcr = texture(plane1, uv).rg;
+    vec3 yuv = vec3(y, cbcr.x, cbcr.y) - u.offset_pad.xyz;
+    return clamp(u.yuvmat * yuv, 0.0, 1.0);
 }
 
 void FsrEasuTapF(
@@ -205,7 +229,11 @@ void FsrEasuF(out vec3 pix, uvec2 ip, uvec4 con0, uvec4 con1, uvec4 con2, uvec4 
 
 void main()
 {
+    vec2 localPos = max(gl_FragCoord.xy - u.dest_dither.xy, vec2(0.0));
     vec3 rgb;
-    FsrEasuF(rgb, uvec2(gl_FragCoord.xy), u.con0, u.con1, u.con2, u.con3);
-    outColor = vec4(rgb, 1.0);
+    FsrEasuF(rgb, uvec2(localPos), u.con0, u.con1, u.con2, u.con3);
+    if (u.dest_dither.z > 0.5) {
+        rgb = applyIgnDeband(rgb, u.dest_dither.w);
+    }
+    outColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }

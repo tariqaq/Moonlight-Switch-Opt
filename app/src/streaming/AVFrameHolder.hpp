@@ -1,16 +1,21 @@
 #pragma once
 
-#include "Singleton.hpp"
 #include <array>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
-#include "Settings.hpp"
 #include <mutex>
 #include <queue>
+
+#ifndef AVFRAME_HOLDER_TEST_STUBS
+#include "Singleton.hpp"
+#include "Settings.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
+#endif
 
 struct FrameCounter {
     uint64_t second = 0;
@@ -30,6 +35,8 @@ public:
     AVFrame* acquireWriteFrame();
     void recycleWriteFrame(AVFrame*& frame);
     void configure(size_t queueLimit, int streamFps, bool transferOwnershipEnabled, size_t capacityLimit = 0);
+    void setLowLatencyMode(bool enabled);
+    [[nodiscard]] bool isLowLatencyMode() const;
     static size_t capacityFor(size_t configuredQueueSize);
 
     [[nodiscard]] size_t size() const;
@@ -74,7 +81,9 @@ private:
     std::chrono::nanoseconds counterLatency{0};
     size_t counterLatencySamples = 0;
     FrameCounter lastFrameCounter;
-    size_t limit = 0;
+    size_t limit = 1;
+    size_t configuredCapacityLimit = 0;
+    bool lowLatencyMode = true;
     std::queue<AVFrame*> queue;
     std::queue<AVFrame*> freeQueue;
     AVFrame* bufferFrame = nullptr;
@@ -92,8 +101,8 @@ private:
     double frameCredit = 0.0;
     bool drawClockStarted = false;
     bool arrivalClockStarted = false;
-    bool startupBuffering = true;
-    bool playoutResyncNeeded = true;
+    bool startupBuffering = false;
+    bool playoutResyncNeeded = false;
     mutable std::mutex m_mutex;
     size_t fakeFrameUsedStat = 0;
     size_t framesDroppedStat = 0;
@@ -108,6 +117,7 @@ private:
     size_t playoutResyncStat = 0;
 };
 
+#ifndef AVFRAME_HOLDER_TEST_STUBS
 class AVFrameHolder : public Singleton<AVFrameHolder> {
   public:
     void push(AVFrame* frame) {
@@ -134,9 +144,16 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
         m_frame_queue.recycleWriteFrame(frame);
     }
 
-    void prepare(int streamFps, bool transferOwnership = false, size_t capacityLimit = 0)
-    {
+    void prepare(int streamFps, bool transferOwnership = false, size_t capacityLimit = 0) {
         m_frame_queue.configure(Settings::instance().frames_queue_size(), streamFps, transferOwnership, capacityLimit);
+    }
+
+    void setLowLatencyMode(bool enabled) {
+        m_frame_queue.setLowLatencyMode(enabled);
+    }
+
+    [[nodiscard]] bool isLowLatencyMode() const {
+        return m_frame_queue.isLowLatencyMode();
     }
 
     void cleanup() {
@@ -166,3 +183,4 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
   private:
     AVFrameQueue m_frame_queue;
 };
+#endif

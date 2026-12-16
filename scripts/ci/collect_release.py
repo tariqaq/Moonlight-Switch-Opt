@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Give the artifacts from All Builds unambiguous public release filenames."""
+"""Give the Switch 1 build artifacts unambiguous public release filenames."""
 
 import argparse
 import re
@@ -11,42 +11,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ASSETS = {
     "Moonlight-Switch.nro": ("Switch1", ".nro", False),
     "Debug.elf": ("Switch1", "-Debug.elf", False),
-    "Moonlight-Switch2": ("Switch2", ".zip", False),
-    "Moonlight-Switch2-debug": ("Switch2", "-Debug.zip", True),
-    "Moonlight-PSVita-VPK": ("PSVita", ".vpk", False),
-    "Moonlight-windows-ucrt64": ("Windows-x64", ".zip", True),
-    "Moonlight-windows-clangarm64": ("Windows-arm64", ".zip", True),
-    "Moonlight-macOS-arm64": ("macOS-arm64", ".zip", False),
-    "Moonlight-iOS-arm64-unsigned": ("iOS-arm64", "-unsigned.ipa", False),
-    "Moonlight-android-release-apk": ("Android", ".apk", False),
-    "Moonlight-android-release-unsigned-apk": ("Android", "-unsigned.apk", False),
-}
-for architecture in ("x86_64", "arm64"):
-    for package, extension in (
-        ("appimage", ".AppImage"),
-        ("tar", ".tar.gz"),
-        ("deb", ".deb"),
-        ("rpm", ".rpm"),
-    ):
-        ASSETS[f"Moonlight-linux-portable-{architecture}-{package}"] = (
-            f"Linux-{architecture}",
-            extension,
-            False,
-        )
-    ASSETS[f"Moonlight-linux-steamrt4-{architecture}"] = (
-        f"SteamOS-{architecture}",
-        ".tar.gz",
-        False,
-    )
-
-ANDROID_ASSETS = {
-    "Moonlight-android-release-apk",
-    "Moonlight-android-release-unsigned-apk",
 }
 
 
 def collect(tag: str, artifacts: Path, output: Path) -> list[Path]:
-    """Validate the complete build set before writing any release files."""
+    """Validate the complete Switch 1 build set before writing any release files."""
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(f"Expected a vX.X.X release tag, got {tag!r}")
 
@@ -56,13 +25,11 @@ def collect(tag: str, artifacts: Path, output: Path) -> list[Path]:
         if path.is_dir() and not path.name.endswith("-build-logs")
     }
     unknown = directories.keys() - ASSETS.keys()
-    missing = ASSETS.keys() - ANDROID_ASSETS - directories.keys()
+    missing = ASSETS.keys() - directories.keys()
     if unknown or missing:
         raise ValueError(
             f"Unexpected artifacts: {sorted(unknown)}; missing artifacts: {sorted(missing)}"
         )
-    if len(directories.keys() & ANDROID_ASSETS) != 1:
-        raise ValueError("Expected exactly one signed or unsigned Android APK artifact")
 
     plan = []
     for name, directory in sorted(directories.items()):

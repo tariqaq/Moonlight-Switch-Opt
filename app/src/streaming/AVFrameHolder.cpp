@@ -1,5 +1,5 @@
 //
-//  DiscoverManager.cpp
+//  AVFrameHolder.cpp
 //  Moonlight
 //
 // Created by XITRIX on 31.03.2025.
@@ -12,6 +12,7 @@
 namespace {
 
 constexpr size_t kBurstHeadroomFrames = 5;
+constexpr size_t kSmoothQueueSize = 3;
 constexpr auto kArrivalRateWindow = std::chrono::milliseconds(250);
 constexpr auto kArrivalRateResetGap = std::chrono::milliseconds(500);
 constexpr double kArrivalRateSmoothing = 0.35;
@@ -45,7 +46,10 @@ AVFrameQueue::~AVFrameQueue() {
 }
 
 size_t AVFrameQueue::capacityFor(size_t configuredQueueSize) {
-    return std::max<size_t>(configuredQueueSize, 1) + kBurstHeadroomFrames;
+    if (configuredQueueSize <= 1) {
+        return 1;
+    }
+    return configuredQueueSize + kBurstHeadroomFrames;
 }
 
 bool AVFrameQueue::push(AVFrame* item) {
@@ -69,25 +73,7 @@ bool AVFrameQueue::push(AVFrame* item) {
         return false;
     }
 
-    queue.push(queuedFrame);
-    recordArrivalLocked(std::chrono::steady_clock::now());
-    pushesSincePop++;
-    maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
-
-    if (queue.size() > limit) {
-        const size_t keepFrames = targetBufferedFrames + 1;
-        while (queue.size() > keepFrames) {
-            AVFrame* droppedFrame = queue.front();
-            queue.pop();
-            recycleFrame(freeQueue, droppedFrame);
-            framesDroppedStat++;
-            overflowDropStat++;
-        }
-        resetArrivalRateEstimatorLocked();
-        playoutResyncNeeded = true;
-    }
-
-    return true;
+    return pushTransferredLocked(queuedFrame);
 }
 
 bool AVFrameQueue::pushTransferred(AVFrame* item) {
@@ -120,13 +106,47 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
             drawInterval > std::chrono::milliseconds(250)) {
             averageDrawInterval = std::chrono::nanoseconds::zero();
             frameCredit = 0.0;
-            playoutResyncNeeded = true;
+            if (!lowLatencyMode) {
+                playoutResyncNeeded = true;
+            }
         } else if (averageDrawInterval == std::chrono::nanoseconds::zero()) {
             averageDrawInterval = drawInterval;
         } else {
             averageDrawInterval =
                 (averageDrawInterval * 15 + drawInterval) / 16;
         }
+    }
+
+    if (lowLatencyMode) {
+        // Ultra-Low-Latency mode: present the newest decoded frame immediately
+        // on VSync with zero startup buffering or scheduled holds. Any older
+        // superseded frames are recycled immediately so latency never builds up.
+        if (queue.empty()) {
+            if (bufferFrame) {
+                fakeFrameUsedStat++;
+                emptyQueueStat++;
+            }
+            return bufferFrame;
+        }
+
+        recycleFrame(freeQueue, bufferFrame);
+        while (queue.size() > 1) {
+            AVFrame* skippedFrame = queue.front();
+            queue.pop();
+            recycleFrame(freeQueue, skippedFrame);
+            framesDroppedStat++;
+            pacingSkipStat++;
+        }
+
+        bufferFrame = queue.front();
+        queue.pop();
+
+        if (consumed) {
+            *consumed = true;
+        }
+        localClockPacedFrameStat++;
+        countPresentedLocked(bufferFrame, now);
+        return bufferFrame;
     }
 
     if (startupBuffering && queue.size() <= targetBufferedFrames) {
@@ -160,15 +180,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         frameCredit = 0.0;
         playoutResyncStat++;
         dueFrames = 1;
-    }
-#ifdef __SWITCH2__
-    else if (transferOwnership) {
-        // Native Vulkan/VRR presents on arrivals. A second local-clock gate
-        // would delay an already-ready frame until another decoder wakeup.
-        dueFrames = 1;
-    }
-#endif
-    else if (arrivalRateSamples == 0 ||
+    } else if (arrivalRateSamples == 0 ||
                adaptiveFrameInterval <= std::chrono::nanoseconds::zero() ||
                averageDrawInterval <= std::chrono::nanoseconds::zero()) {
         // During the short measurement warm-up, consume only above the jitter
@@ -257,16 +269,11 @@ void AVFrameQueue::recycleWriteFrame(AVFrame*& frame) {
 }
 
 void AVFrameQueue::configure(
-    size_t queueLimit, int configuredStreamFps, bool transferOwnershipEnabled, size_t capacityLimit)
-{
+    size_t queueLimit, int configuredStreamFps, bool transferOwnershipEnabled, size_t capacityLimit) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const size_t configuredDepth = std::max<size_t>(queueLimit, 1);
-    limit = capacityFor(configuredDepth);
-    if (capacityLimit)
-        limit = std::min(limit, capacityLimit);
-    targetBufferedFrames =
-        configuredDepth > 1 ? std::min<size_t>(configuredDepth - 1, 2) : 0;
-    targetBufferedFrames  = std::min(targetBufferedFrames, limit - 1);
+    configuredCapacityLimit = capacityLimit;
+    lowLatencyMode = configuredDepth <= 1;
     transferOwnership = transferOwnershipEnabled;
     streamFps = configuredStreamFps;
     adaptiveFrameInterval = std::chrono::nanoseconds::zero();
@@ -277,8 +284,59 @@ void AVFrameQueue::configure(
     arrivalRateSamples = 0;
     estimatedSourceFps = 0.0;
     frameCredit = 0.0;
-    startupBuffering = true;
-    playoutResyncNeeded = true;
+
+    if (lowLatencyMode) {
+        limit = 1;
+        targetBufferedFrames = 0;
+        startupBuffering = false;
+        playoutResyncNeeded = false;
+    } else {
+        limit = capacityFor(configuredDepth);
+        if (capacityLimit)
+            limit = std::min(limit, capacityLimit);
+        targetBufferedFrames =
+            configuredDepth > 1 ? std::min<size_t>(configuredDepth - 1, 2) : 0;
+        targetBufferedFrames = std::min(targetBufferedFrames, limit - 1);
+        startupBuffering = true;
+        playoutResyncNeeded = true;
+    }
+}
+
+void AVFrameQueue::setLowLatencyMode(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (lowLatencyMode == enabled) {
+        return;
+    }
+
+    lowLatencyMode = enabled;
+    frameCredit = 0.0;
+    if (lowLatencyMode) {
+        limit = 1;
+        targetBufferedFrames = 0;
+        startupBuffering = false;
+        playoutResyncNeeded = false;
+        while (queue.size() > 1) {
+            AVFrame* droppedFrame = queue.front();
+            queue.pop();
+            recycleFrame(freeQueue, droppedFrame);
+            framesDroppedStat++;
+            pacingSkipStat++;
+        }
+    } else {
+        limit = capacityFor(kSmoothQueueSize);
+        if (configuredCapacityLimit) {
+            limit = std::min(limit, configuredCapacityLimit);
+        }
+        targetBufferedFrames = std::min<size_t>(kSmoothQueueSize - 1, limit - 1);
+        startupBuffering = true;
+        playoutResyncNeeded = true;
+        resetArrivalRateEstimatorLocked();
+    }
+}
+
+bool AVFrameQueue::isLowLatencyMode() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return lowLatencyMode;
 }
 
 size_t AVFrameQueue::size() const {
@@ -373,6 +431,19 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
     recordArrivalLocked(std::chrono::steady_clock::now());
     pushesSincePop++;
     maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
+
+    if (lowLatencyMode) {
+        // Cap backlog strictly to 1 newest frame so superseded intermediate
+        // frames during Wi-Fi bursts are recycled back to NVDEC immediately.
+        while (queue.size() > 1) {
+            AVFrame* droppedFrame = queue.front();
+            queue.pop();
+            recycleFrame(freeQueue, droppedFrame);
+            framesDroppedStat++;
+            overflowDropStat++;
+        }
+        return true;
+    }
 
     if (queue.size() > limit) {
         const size_t keepFrames = targetBufferedFrames + 1;
@@ -540,8 +611,8 @@ void AVFrameQueue::cleanup() {
     estimatedSourceFps = 0.0;
     adaptiveFrameInterval = std::chrono::nanoseconds::zero();
     frameCredit = 0.0;
-    startupBuffering = true;
-    playoutResyncNeeded = true;
+    startupBuffering = !lowLatencyMode;
+    playoutResyncNeeded = !lowLatencyMode;
 
     if (bufferFrame) {
         av_frame_free(&bufferFrame);

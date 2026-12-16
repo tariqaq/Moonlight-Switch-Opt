@@ -101,12 +101,6 @@ struct AVFrameHolder {
         AVFrame f;*consumed=true;fn(&f);
     }
 };
-struct Switch2VulkanContext {
-    static Switch2VulkanContext* current(){static Switch2VulkanContext c;return &c;}
-    void videoFrameChanged(bool consumed){assert(consumed);}
-    void setDockedHighRefresh(bool enabled){dockedHighRefresh=enabled;}
-    bool dockedHighRefresh=false;
-};
 void LiStopConnection(){
     assert(std::this_thread::get_id()==mainThread);events.push_back("stop");
 }
@@ -155,11 +149,7 @@ int main() {
     assert((events==std::vector<std::string>{"invalidate","stop"}));
     assert(starts==2);s->stop(false);assert(events.size()==2);
     s->draw(nullptr,1280,720);assert(draws==3);
-    Switch2VulkanContext::current()->dockedHighRefresh=true;
     delete s;
-#ifdef __SWITCH2__
-    assert(!Switch2VulkanContext::current()->dockedHighRefresh); // menus go back to the console's mode
-#endif
 
     old=new MoonlightSession("host",1);
     MoonlightSession::requestRestart();delete old;
@@ -448,16 +438,14 @@ def main():
                            ("termination", termination), ("ffmpeg", ffmpeg)):
             path = tmp / (name + ".cpp")
             path.write_text(code)
-            for platform in ("switch1", "switch2"):
-                binary = tmp / (name + platform)
-                subprocess.run(
-                    [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                     "-Wno-unused-parameter", "-pthread",
-                     "-D__SWITCH__",
-                     *(["-D__SWITCH2__"] if platform == "switch2" else []),
-                     str(path), "-o", str(binary)], check=True,
-                )
-                subprocess.run([str(binary)], check=True)
+            binary = tmp / (name + "_switch1")
+            subprocess.run(
+                [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                 "-Wno-unused-parameter", "-pthread",
+                 "-D__SWITCH__",
+                 str(path), "-o", str(binary)], check=True,
+            )
+            subprocess.run([str(binary)], check=True)
     print("Session sleep/lifetime, controller announcements, rumble ordering, termination threads, and FFmpeg recovery passed")
 
 

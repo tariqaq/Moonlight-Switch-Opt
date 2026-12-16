@@ -7,7 +7,8 @@ layout (binding = 0) uniform sampler2D inputTexture;
 
 layout (std140, binding = 0) uniform RcasConstants
 {
-    uvec4 control;
+    uvec4 control;     // x = bits(sharpnessLinear), y = bits(artifactThreshold), z = destX, w = destY
+    vec4  deband_ctrl; // x = ditherEnabled, y = ditherStrength, z = 0, w = 0
 } u;
 
 const float FSR_RCAS_LIMIT = 0.25 - (1.0 / 16.0);
@@ -38,19 +39,28 @@ float AMin3F1(float x, float y, float z)
     return min(x, min(y, z));
 }
 
+float interleavedGradientNoise(vec2 pos)
+{
+    return fract(52.9829189 * fract(dot(pos, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 applyIgnDeband(vec3 rgb, float strength)
+{
+    float maxCh = max(rgb.r, max(rgb.g, rgb.b));
+    float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
+    float noise = interleavedGradientNoise(gl_FragCoord.xy);
+    rgb += ((strength / 255.0) * noise - (strength / 510.0)) * blackGuard;
+    return rgb;
+}
+
 vec4 FsrRcasLoadF(ivec2 p)
 {
     ivec2 size = textureSize(inputTexture, 0);
     return texelFetch(inputTexture, clamp(p, ivec2(0), size - ivec2(1)), 0);
 }
 
-void FsrRcasInputF(inout float r, inout float g, inout float b)
+void FsrRcasF(out float pixR, out float pixG, out float pixB, ivec2 sp, uvec4 con)
 {
-}
-
-void FsrRcasF(out float pixR, out float pixG, out float pixB, uvec2 ip, uvec4 con)
-{
-    ivec2 sp = ivec2(ip);
     vec3 b = FsrRcasLoadF(sp + ivec2(0, -1)).rgb;
     vec3 d = FsrRcasLoadF(sp + ivec2(-1, 0)).rgb;
     vec3 e = FsrRcasLoadF(sp).rgb;
@@ -73,23 +83,24 @@ void FsrRcasF(out float pixR, out float pixG, out float pixB, uvec2 ip, uvec4 co
     float hG = h.g;
     float hB = h.b;
 
-    FsrRcasInputF(bR, bG, bB);
-    FsrRcasInputF(dR, dG, dB);
-    FsrRcasInputF(eR, eG, eB);
-    FsrRcasInputF(fR, fG, fB);
-    FsrRcasInputF(hR, hG, hB);
-
     float bL = bB * 0.5 + (bR * 0.5 + bG);
     float dL = dB * 0.5 + (dR * 0.5 + dG);
     float eL = eB * 0.5 + (eR * 0.5 + eG);
     float fL = fB * 0.5 + (fR * 0.5 + fG);
     float hL = hB * 0.5 + (hR * 0.5 + hG);
 
+    float maxL = AMax3F1(AMax3F1(bL, dL, eL), fL, hL);
+    float minL = AMin3F1(AMin3F1(bL, dL, eL), fL, hL);
+    float rangeL = maxL - minL;
+
     float nz = 0.25 * bL + 0.25 * dL + 0.25 * fL + 0.25 * hL - eL;
-    nz = ASatF1(abs(nz) * APrxMedRcpF1(
-        AMax3F1(AMax3F1(bL, dL, eL), fL, hL) -
-        AMin3F1(AMin3F1(bL, dL, eL), fL, hL)));
+    nz = ASatF1(abs(nz) * APrxMedRcpF1(max(rangeL, 1e-4)));
     nz = -0.5 * nz + 1.0;
+
+    // Suppress sharpening on low-contrast compressed/flat regions (rangeL is in [0, 2]).
+    float artifactThreshold = uintBitsToFloat(con.y);
+    float noiseGate = smoothstep(artifactThreshold * 0.5,
+                                 artifactThreshold * 2.5, 0.5 * rangeL);
 
     float mn4R = min(AMin3F1(bR, dR, fR), hR);
     float mn4G = min(AMin3F1(bG, dG, fG), hG);
@@ -99,12 +110,12 @@ void FsrRcasF(out float pixR, out float pixG, out float pixB, uvec2 ip, uvec4 co
     float mx4B = max(AMax3F1(bB, dB, fB), hB);
 
     vec2 peakC = vec2(1.0, -4.0);
-    float hitMinR = min(mn4R, eR) * ARcpF1(4.0 * mx4R);
-    float hitMinG = min(mn4G, eG) * ARcpF1(4.0 * mx4G);
-    float hitMinB = min(mn4B, eB) * ARcpF1(4.0 * mx4B);
-    float hitMaxR = (peakC.x - max(mx4R, eR)) * ARcpF1(4.0 * mn4R + peakC.y);
-    float hitMaxG = (peakC.x - max(mx4G, eG)) * ARcpF1(4.0 * mn4G + peakC.y);
-    float hitMaxB = (peakC.x - max(mx4B, eB)) * ARcpF1(4.0 * mn4B + peakC.y);
+    float hitMinR = min(mn4R, eR) * ARcpF1(max(4.0 * mx4R, 1e-4));
+    float hitMinG = min(mn4G, eG) * ARcpF1(max(4.0 * mx4G, 1e-4));
+    float hitMinB = min(mn4B, eB) * ARcpF1(max(4.0 * mx4B, 1e-4));
+    float hitMaxR = (peakC.x - max(mx4R, eR)) * ARcpF1(min(4.0 * mn4R + peakC.y, -1e-4));
+    float hitMaxG = (peakC.x - max(mx4G, eG)) * ARcpF1(min(4.0 * mn4G + peakC.y, -1e-4));
+    float hitMaxB = (peakC.x - max(mx4B, eB)) * ARcpF1(min(4.0 * mn4B + peakC.y, -1e-4));
     float lobeR = max(-hitMinR, hitMaxR);
     float lobeG = max(-hitMinG, hitMaxG);
     float lobeB = max(-hitMinB, hitMaxB);
@@ -112,7 +123,7 @@ void FsrRcasF(out float pixR, out float pixG, out float pixB, uvec2 ip, uvec4 co
                      min(AMax3F1(lobeR, lobeG, lobeB), 0.0)) *
                  uintBitsToFloat(con.x);
 
-    lobe *= nz;
+    lobe *= nz * noiseGate;
 
     float rcpL = APrxMedRcpF1(4.0 * lobe + 1.0);
     pixR = (lobe * bR + lobe * dR + lobe * hR + lobe * fR + eR) * rcpL;
@@ -122,7 +133,11 @@ void FsrRcasF(out float pixR, out float pixG, out float pixB, uvec2 ip, uvec4 co
 
 void main()
 {
+    ivec2 sp = ivec2(gl_FragCoord.xy) - ivec2(int(u.control.z), int(u.control.w));
     vec3 color;
-    FsrRcasF(color.r, color.g, color.b, uvec2(gl_FragCoord.xy), u.control);
-    outColor = vec4(color, 1.0);
+    FsrRcasF(color.r, color.g, color.b, sp, u.control);
+    if (u.deband_ctrl.x > 0.5) {
+        color = applyIgnDeband(color, u.deband_ctrl.y);
+    }
+    outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

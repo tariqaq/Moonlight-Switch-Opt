@@ -21,19 +21,17 @@ class SettingsTab : public brls::Box {
     BRLS_BIND(brls::SelectorCell, resolution, "resolution");
     BRLS_BIND(brls::SelectorCell, resolutionScale, "resolution_scale");
     BRLS_BIND(brls::Header, imageAdjustmentsHeader, "image_adjustments_header");
-    BRLS_BIND(BooleanSliderCell, dithering, "dithering");
+    BRLS_BIND(brls::SelectorCell, clarityMode, "clarity_mode");
+    BRLS_BIND(brls::Header, sharpnessHeader, "sharpness_header");
+    BRLS_BIND(brls::Slider, sharpnessSlider, "sharpness_slider");
+    BRLS_BIND(BooleanSliderCell, debanding, "debanding");
     BRLS_BIND(brls::BooleanCell, upscaling, "upscaling");
-    BRLS_BIND(brls::SelectorCell, upscalingMode, "upscaling_mode");
-    BRLS_BIND(BooleanSliderCell, rcas, "rcas");
     BRLS_BIND(brls::SelectorCell, fps, "fps");
     BRLS_BIND(brls::SelectorCell, codec, "codec");
-    BRLS_BIND(brls::BooleanCell, requestHdr, "request_hdr");
-    BRLS_BIND(brls::SelectorCell, decoder, "decoder");
-    BRLS_BIND(brls::BooleanCell, hwDecoding, "use_hw_decoding");
-    BRLS_BIND(brls::SelectorCell, powerProfile, "power_profile");
     BRLS_BIND(brls::Header, header, "header");
     BRLS_BIND(brls::Slider, slider, "slider");
-    BRLS_BIND(brls::SelectorCell, audioBackend, "audio_backend");
+    BRLS_BIND(brls::SelectorCell, framePacingMode, "frame_pacing_mode");
+    BRLS_BIND(brls::BooleanCell, streamEncryption, "stream_encryption");
     BRLS_BIND(brls::BooleanCell, optimal, "optimal");
     BRLS_BIND(brls::BooleanCell, pcAudio, "pcAudio");
     BRLS_BIND(brls::BooleanCell, swapUi, "swap_ui");
@@ -74,7 +72,4 @@ class SettingsTab : public brls::Box {
     std::string getTextFromButtons(std::vector<brls::ControllerButton> buttons);
     NVGcolor getColorFromButtons(std::vector<brls::ControllerButton> buttons);
     void updateDeadZoneItems();
-#ifdef __SWITCH2__
-    void updateHwDecoding(VideoCodec selectedCodec);
-#endif
 };

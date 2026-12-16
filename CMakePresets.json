@@ -7,134 +7,27 @@
   },
   "configurePresets": [
     {
-      "name": "linux-release",
-      "displayName": "Portable Linux Release",
-      "description": "Native Linux release build with SDL3, embedded resources, and required VA-API H.264/HEVC decoding.",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/linux-release",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Linux"
-      },
+      "name": "switch1",
+      "displayName": "Nintendo Switch 1 (Deko3D + NVTEGRA + Audren)",
+      "description": "Single-pass Release build for Nintendo Switch 1 using devkitA64 and Deko3D.",
+      "binaryDir": "${sourceDir}/build/switch1",
+      "toolchainFile": "$env{DEVKITPRO}/cmake/Switch.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_INSTALL_PREFIX": "/usr",
-        "PLATFORM_DESKTOP": "ON",
-        "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
-        "MOONLIGHT_DESKTOP_EMBED_RESOURCES": "ON",
-        "MOONLIGHT_LINUX_REQUIRE_VAAPI": "ON",
-        "USE_SDL3": "ON"
-      }
-    },
-    {
-      "name": "windows-ucrt64-base",
-      "hidden": true,
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/windows-ucrt64",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
-      },
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "PLATFORM_DESKTOP": "ON",
-        "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
-        "USE_D3D11": "ON"
-      }
-    },
-    {
-      "name": "windows-ucrt64-c-root-base",
-      "hidden": true,
-      "inherits": "windows-ucrt64-base",
-      "environment": {
-        "PATH": "C:/msys64/ucrt64/bin;C:/msys64/usr/bin;$penv{PATH}"
-      },
-      "cacheVariables": {
-        "CMAKE_C_COMPILER": "C:/msys64/ucrt64/bin/gcc.exe",
-        "CMAKE_CXX_COMPILER": "C:/msys64/ucrt64/bin/g++.exe",
-        "CMAKE_RC_COMPILER": "C:/msys64/ucrt64/bin/windres.exe",
-        "MOONLIGHT_DESKTOP_SYSTEM_PREFIX": "C:/msys64/ucrt64"
-      }
-    },
-    {
-      "name": "windows-ucrt64-release",
-      "inherits": "windows-ucrt64-c-root-base",
-      "displayName": "Windows UCRT64 Release",
-      "description": "Build Moonlight for Windows with MSYS2 UCRT64 system packages using the recommended C:/msys64 root."
-    },
-    {
-      "name": "windows-clangarm64-base",
-      "hidden": true,
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/windows-clangarm64",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
-      },
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "PLATFORM_DESKTOP": "ON",
-        "MOONLIGHT_DESKTOP_USE_SYSTEM_PACKAGES": "ON",
-        "USE_D3D11": "ON"
-      }
-    },
-    {
-      "name": "windows-clangarm64-c-root-base",
-      "hidden": true,
-      "inherits": "windows-clangarm64-base",
-      "environment": {
-        "PATH": "C:/msys64/clangarm64/bin;C:/msys64/usr/bin;$penv{PATH}"
-      },
-      "cacheVariables": {
-        "CMAKE_C_COMPILER": "C:/msys64/clangarm64/bin/clang.exe",
-        "CMAKE_CXX_COMPILER": "C:/msys64/clangarm64/bin/clang++.exe",
-        "CMAKE_RC_COMPILER": "C:/msys64/clangarm64/bin/llvm-rc.exe",
-        "MOONLIGHT_DESKTOP_SYSTEM_PREFIX": "C:/msys64/clangarm64"
-      }
-    },
-    {
-      "name": "windows-clangarm64-release",
-      "inherits": "windows-clangarm64-c-root-base",
-      "displayName": "Windows CLANGARM64 Release",
-      "description": "Build Moonlight for Windows ARM64 with MSYS2 CLANGARM64 system packages using the recommended C:/msys64 root."
-    },
-    {
-      "name": "switch2",
-      "displayName": "Switch 2 (libounce + native Vulkan)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/switch2",
-      "cacheVariables": {
-        "PLATFORM_SWITCH2": "ON",
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_PREFIX_PATH": "${sourceDir}/build/deps/switch2",
-        "CMAKE_FIND_ROOT_PATH": "${sourceDir}/build/deps/switch2",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "ENABLE_UPSCALING": "OFF",
-        "CMAKE_POLICY_VERSION_MINIMUM": "3.5"
+        "PLATFORM_SWITCH": "ON",
+        "USE_DEKO3D": "ON",
+        "ENABLE_UPSCALING": "ON",
+        "ENABLE_LTO": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     }
   ],
   "buildPresets": [
     {
-      "name": "linux-release",
-      "configurePreset": "linux-release"
-    },
-    {
-      "name": "windows-ucrt64-release",
-      "configurePreset": "windows-ucrt64-release"
-    },
-    {
-      "name": "windows-clangarm64-release",
-      "configurePreset": "windows-clangarm64-release"
-    },
-    {
-      "name": "switch2",
-      "configurePreset": "switch2",
+      "name": "switch1",
+      "configurePreset": "switch1",
       "targets": [
-        "Moonlight-Switch.nro"
+        "Moonlight.nro"
       ]
     }
   ]

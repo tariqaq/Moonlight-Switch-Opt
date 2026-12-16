@@ -8,7 +8,7 @@
         axis="column"
         alignItems="stretch"
         grow="1.0" >
-        
+
         <brls:Box
             width="10000"
             height="auto"
@@ -18,40 +18,28 @@
             paddingRight="@style/brls/tab_details/padding_right"
             paddingBottom="@style/brls/tab_details/padding_bottom"
             paddingLeft="@style/brls/tab_details/padding_left">
-            
+
             <brls:Header
                 title="@i18n/settings/quality"/>
-                
+
             <brls:SelectorCell
                 id="fps"/>
-                    
+
             <brls:SelectorCell
                 id="resolution"/>
 
             <brls:SelectorCell
                 id="resolution_scale"/>
-                
+
             <brls:SelectorCell
                 id="codec"/>
-
-            <brls:BooleanCell
-                id="request_hdr"/>
-                
-            <brls:SelectorCell
-                id="decoder"/>
-
-            <brls:BooleanCell
-                id="use_hw_decoding"/>
-
-            <brls:SelectorCell
-                id="power_profile"/>
 
             <brls:Header
                 id="header"
                 title="@i18n/settings/video_bitrate"
                 subtitle="10.0 Mbps"
                 paddingTop="60"/>
-                
+
             <brls:Slider
                 id="slider"
                 width="auto"
@@ -64,41 +52,53 @@
                 paddingTop="60"
                 lineTop="1px"/>
 
+            <brls:SelectorCell
+                id="clarity_mode"/>
+
+            <brls:Header
+                id="sharpness_header"
+                title="@i18n/settings/sharpness"
+                subtitle="30%"
+                paddingTop="24"/>
+
+            <brls:Slider
+                id="sharpness_slider"
+                width="auto"
+                height="84"
+                grow="1"/>
+
             <BooleanSliderCell
-                id="dithering"/>
+                id="debanding"/>
 
             <brls:BooleanCell
                 id="upscaling"/>
 
-            <brls:SelectorCell
-                id="upscaling_mode"/>
-
-            <BooleanSliderCell
-                id="rcas"/>
-            
             <brls:Header
                 title="@i18n/settings/stream_settings"
                 paddingTop="60"/>
 
             <brls:SelectorCell
-                id="audio_backend"/>
+                id="frame_pacing_mode"/>
+
+            <brls:BooleanCell
+                id="stream_encryption"/>
 
             <brls:BooleanCell
                 id="optimal"/>
-            
+
             <brls:BooleanCell
                 id="pcAudio"/>
-                
+
             <brls:BooleanCell
                 id="volume_amplification"/>
-                
+
             <brls:Header
                 title="@i18n/settings/keys"
                 paddingTop="60"/>
-                
+
             <brls:BooleanCell
                 id="swap_ui"/>
-                
+
             <brls:DetailCell
                 id="swap_game"/>
 
@@ -106,21 +106,21 @@
                 id="halfcon_mapping"/>
 
             <brls:Header
-                    title="@i18n/settings/deadzone/title"
-                    paddingTop="60"/>
+                title="@i18n/settings/deadzone/title"
+                paddingTop="60"/>
 
             <brls:DetailCell
-                    id="dead_zone_stick_left"/>
+                id="dead_zone_stick_left"/>
 
             <brls:DetailCell
-                    id="dead_zone_stick_right"/>
+                id="dead_zone_stick_right"/>
 
             <brls:Header
                 id="rumble_slider_header"
                 title="@i18n/settings/rumble_force"
                 subtitle="100%"
                 paddingTop="60"/>
-                
+
             <brls:Slider
                 id="rumble_slider"
                 width="auto"
@@ -138,33 +138,33 @@
             <brls:Header
                 title="@i18n/settings/guide_key"
                 paddingTop="60"/>
-            
+
             <brls:DetailCell
                 id="guide_key_buttons"/>
-                
+
             <brls:SelectorCell
                 id="guide_by_system_button"/>
-                
+
             <brls:Header
                 title="@i18n/settings/overlay"
                 paddingTop="60"/>
-                
+
             <brls:SelectorCell
                 id="overlay_time"/>
-            
+
             <brls:DetailCell
                 id="overlay_buttons"/>
-                
+
             <brls:SelectorCell
                 id="overlay_by_system_button"/>
-                
+
             <brls:Header
                 title="@i18n/settings/mouse_input"
                 paddingTop="60"/>
-                
+
             <brls:SelectorCell
                 id="mouse_input_time"/>
-            
+
             <brls:DetailCell
                 id="mouse_input_buttons"/>
 
@@ -187,26 +187,26 @@
 
             <brls:SelectorCell
                 id="keyboard_fingers"/>
-                
+
             <brls:Header
                 title="@i18n/settings/mouse"
                 paddingTop="60"/>
 
             <brls:BooleanCell
                 id="touchscreen_mouse_mode"/>
-                
+
             <brls:BooleanCell
                 id="swap_mouse_keys"/>
-                
+
             <brls:BooleanCell
                 id="swap_mouse_scroll"/>
-        
+
             <brls:Header
                 id="mouse_speed_header"
                 title="@i18n/settings/mouse_speed"
                 subtitle="x1.0"
                 paddingTop="60"/>
-                
+
             <brls:Slider
                 id="mouse_speed_slider"
                 width="auto"
@@ -224,18 +224,18 @@
                 width="auto"
                 height="84"
                 grow="1"/>
-                
+
             <brls:Header
                 title="@i18n/settings/debug"
                 paddingTop="60"
                 lineTop="1px"/>
-                
+
             <brls:BooleanCell
                 id="writeLog"/>
 
             <brls:SelectorCell
                 id="stream_stats"/>
-            
+
         </brls:Box>
 
     </brls:ScrollingFrame>

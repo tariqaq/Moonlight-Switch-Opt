@@ -6,15 +6,6 @@
 #include "borealis.hpp"
 #include <atomic>
 #include <string.h>
-#ifdef __SWITCH2__
-#include "video/Vulkan/Switch2VulkanContext.hpp"
-#include "Switch2VideoDecoder.hpp"
-#include <switch.h>
-#endif
-
-#if defined(PLATFORM_IOS) || defined(PLATFORM_VISIONOS)
-extern void getWindowSize(int* w, int* h);
-#endif
 
 using namespace brls;
 
@@ -22,7 +13,6 @@ int m_video_format;
 static MoonlightSession* m_active_session = nullptr;
 static std::atomic<uint64_t> m_session_generation{0};
 static MoonlightSessionDecoderAndRenderProvider* m_provider = nullptr;
-
 
 MoonlightSession* MoonlightSession::activeSession() {
     return m_active_session;
@@ -67,10 +57,6 @@ MoonlightSession::~MoonlightSession() {
         delete m_audio_renderer;
     }
 
-#ifdef __SWITCH2__
-    if (auto* context = Switch2VulkanContext::current())
-        context->setDockedHighRefresh(false);
-#endif
     m_active_session = nullptr;
 }
 
@@ -180,11 +166,9 @@ void MoonlightSession::connection_rumble(unsigned short controller,
                                                    highFreqMotor);
 }
 
-
-void MoonlightSession::connection_rumble_triggers(uint16_t controllerNumber, 
-                                                  uint16_t leftTriggerMotor, 
-                                                  uint16_t rightTriggerMotor) 
-{
+void MoonlightSession::connection_rumble_triggers(uint16_t controllerNumber,
+                                                  uint16_t leftTriggerMotor,
+                                                  uint16_t rightTriggerMotor) {
     MoonlightInputManager::instance().handleRumbleTriggers(controllerNumber, leftTriggerMotor, rightTriggerMotor);
 }
 
@@ -298,17 +282,8 @@ static void stream_size(int& w, int& h) {
     h = resolution;
     w = h * 16 / 9;
     if (resolution == -1) {
-#ifdef __SWITCH2__
-        u32 nativeWidth = Application::windowWidth, nativeHeight = Application::windowHeight;
-        nwindowGetDimensions(nwindowGetDefault(), &nativeWidth, &nativeHeight);
-        w = nativeWidth;
-        h = nativeHeight;
-#elif defined(PLATFORM_IOS) || defined(PLATFORM_VISIONOS)
-        getWindowSize(&w, &h);
-#else
         h = Application::windowHeight;
         w = Application::windowWidth;
-#endif
 
         int nativeResolutionScale = Settings::instance().native_resolution_scale();
         if (nativeResolutionScale != 100 && w > 0 && h > 0) {
@@ -338,44 +313,27 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
 
     stream_size(m_config.width, m_config.height);
     m_config.fps = Settings::instance().fps();
-#ifdef __SWITCH2__
-    if (auto* context = Switch2VulkanContext::current())
-        context->setDockedHighRefresh(m_config.fps >= 120 && m_config.height <= 1440);
     m_config.colorSpace = COLORSPACE_REC_709;
     m_config.colorRange = COLOR_RANGE_LIMITED;
-#endif
     m_config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
     m_config.packetSize = 1392;
     m_config.streamingRemotely = STREAM_CFG_AUTO;
     m_config.bitrate = Settings::instance().bitrate();
-    m_config.encryptionFlags = m_is_sunshine ? ENCFLG_ALL : ENCFLG_VIDEO;
+    // Video/audio stream encryption defaults to Off on Switch 1 to eliminate
+    // per-packet software AES-GCM CPU load; pairing/control/input stay encrypted.
+    m_config.encryptionFlags = Settings::instance().stream_encryption()
+                                   ? (m_is_sunshine ? ENCFLG_ALL : ENCFLG_VIDEO)
+                                   : ENCFLG_NONE;
 
     switch (Settings::instance().video_codec()) {
     case H264:
         m_config.supportedVideoFormats = VIDEO_FORMAT_H264;
         break;
     case H265:
-        m_config.supportedVideoFormats = VIDEO_FORMAT_H265;
-            if (Settings::instance().request_hdr())
-                m_config.supportedVideoFormats |= VIDEO_FORMAT_H265_MAIN10;
-        break;
-    case AV1:
-        m_config.supportedVideoFormats = VIDEO_FORMAT_AV1_MAIN8;
-            if (Settings::instance().request_hdr())
-                m_config.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN10;
-        break;
     default:
+        m_config.supportedVideoFormats = VIDEO_FORMAT_H265;
         break;
     }
-
-#ifdef __SWITCH2__
-    m_config.supportedVideoFormats &=
-        Switch2VideoDecoder::hardwareFormats() | Switch2VideoDecoder::softwareFormats();
-    if (!m_config.supportedVideoFormats) {
-        brls::Logger::warning("No decoder for the selected codec, using H.264");
-        m_config.supportedVideoFormats = VIDEO_FORMAT_H264;
-    }
-#endif
 
     LiInitializeConnectionCallbacks(&m_connection_callbacks);
     m_connection_callbacks.stageStarting = connection_stage_starting;
@@ -557,10 +515,6 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             [this, vg, width, height](AVFrame* frame) {
                 m_video_renderer->draw(vg, width, height, frame, m_video_format);
             }, &consumed);
-#ifdef __SWITCH2__
-        if (auto* context = Switch2VulkanContext::current())
-            context->videoFrameChanged(consumed);
-#endif
 
         const uint64_t now = LiGetMillis();
         if (m_last_stats_update_ms == 0 || now - m_last_stats_update_ms >= 250) {
