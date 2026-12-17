@@ -668,23 +668,23 @@ uint64_t PltGetMicroseconds(void) {
 
 #elif defined(__SWITCH__) && defined(__aarch64__)
 
-static uint64_t start_cntvct;
+static uint64_t start_cntpct;
 
-static inline uint64_t readSwitchCntvct(void) {
+static inline uint64_t readSwitchCntpct(void) {
     uint64_t ticks;
-    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(ticks));
+    __asm__ __volatile__("mrs %x0, cntpct_el0" : "=r"(ticks));
     return ticks;
 }
 
 static void PltTicksInitInternal(void) {
-    start_cntvct = readSwitchCntvct();
+    start_cntpct = readSwitchCntpct();
 }
 
 uint64_t PltGetMicroseconds(void) {
     if (__builtin_expect(atomic_load_explicit(&ticks_init_state, memory_order_acquire) != TICKS_INIT_COMPLETED, 0)) {
         PltTicksInit();
     }
-    uint64_t elapsed = readSwitchCntvct() - start_cntvct;
+    uint64_t elapsed = readSwitchCntpct() - start_cntpct;
     // Switch 1 cntfrq_el0 is fixed at 19.2 MHz (19,200,000 Hz):
     // us = floor(elapsed * 1,000,000 / 19,200,000) = floor(elapsed * 5 / 96).
     // ceil(5 * 2^64 / 96) = 0x0D55555555555556ULL; exact for elapsed < 2^58 ticks (~475 years).
@@ -745,7 +745,7 @@ uint64_t PltGetMillis(void) {
     if (__builtin_expect(atomic_load_explicit(&ticks_init_state, memory_order_acquire) != TICKS_INIT_COMPLETED, 0)) {
         PltTicksInit();
     }
-    uint64_t elapsed = readSwitchCntvct() - start_cntvct;
+    uint64_t elapsed = readSwitchCntpct() - start_cntpct;
     // 19.2 MHz => ms = floor(elapsed / 19200).
     // ceil(2^64 / 19200) = 960767920505706ULL; exact for elapsed < 2^52 ticks (~7.4 years).
     return (uint64_t)(((__uint128_t)elapsed * 960767920505706ULL) >> 64);
