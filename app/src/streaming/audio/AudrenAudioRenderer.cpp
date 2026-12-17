@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static const uint8_t m_sink_channels[] = {0, 1};
 
@@ -29,9 +32,31 @@ constexpr int FADE_FRAMES = 72;
 void applyVolume(s16* buffer, size_t sampleCount, int volume) {
     if (volume == 100)
         return;
+    if (volume <= 0) {
+        memset(buffer, 0, sampleCount * sizeof(s16));
+        return;
+    }
 
     const int scale = (volume * 32768 + 50) / 100;
-    for (size_t i = 0; i < sampleCount; i++) {
+    size_t i = 0;
+#if defined(__aarch64__)
+    if (volume < 100) {
+        const int16_t scaleQ15 = static_cast<int16_t>(scale);
+        for (; i + 8 <= sampleCount; i += 8) {
+            int16x8_t v = vld1q_s16(buffer + i);
+            vst1q_s16(buffer + i, vqrdmulhq_n_s16(v, scaleQ15));
+        }
+    } else {
+        const int32_t scale32 = static_cast<int32_t>(scale);
+        for (; i + 8 <= sampleCount; i += 8) {
+            int16x8_t v = vld1q_s16(buffer + i);
+            int32x4_t lo = vshrq_n_s32(vmulq_n_s32(vmovl_s16(vget_low_s16(v)), scale32), 15);
+            int32x4_t hi = vshrq_n_s32(vmulq_n_s32(vmovl_s16(vget_high_s16(v)), scale32), 15);
+            vst1q_s16(buffer + i, vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi)));
+        }
+    }
+#endif
+    for (; i < sampleCount; i++) {
         const int scaled = (static_cast<int>(buffer[i]) * scale) >> 15;
         buffer[i] = static_cast<s16>(std::min<int>(SHRT_MAX, std::max<int>(SHRT_MIN, scaled)));
     }

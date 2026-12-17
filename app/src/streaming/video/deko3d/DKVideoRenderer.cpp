@@ -852,7 +852,9 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
                 m_video_render_stats_progress.post_processed_frames++;
             }
         } else {
-            const auto singlePassStart = PostProcessClock::now();
+            const auto singlePassStart =
+                m_active_plan.useEasu ? PostProcessClock::now()
+                                      : PostProcessClock::time_point{};
             queue.submitCommands(cmdlist);
             if (m_active_plan.clearPlan.skipFullClear) {
                 vctx->setSkipNextClear(true);
@@ -875,7 +877,8 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
 #endif
     }
 
-    const uint64_t render_time = LiGetMillis() - before_render;
+    const uint64_t after_render = LiGetMillis();
+    const uint64_t render_time = after_render - before_render;
     frames++;
     timeCount += render_time;
 
@@ -889,7 +892,7 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
     m_video_render_stats_progress.rendered_frames++;
 
     const uint64_t stats_interval_ms = 200;
-    const uint64_t stats_now = LiGetMillis();
+    const uint64_t stats_now = after_render;
     if (stats_now - m_video_render_stats_progress.measurement_start_timestamp >=
         stats_interval_ms) {
         m_video_render_stats_cache = m_video_render_stats_progress;

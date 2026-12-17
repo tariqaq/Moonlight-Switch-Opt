@@ -48,6 +48,16 @@
 #define VIDEO_CACHE_LINE_SIZE 64u
 #define VIDEO_SLAB_INVALID_INDEX 0xFFFFFFFFu
 
+#if defined(__GNUC__) || defined(__clang__)
+#define VPP_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define VPP_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define VPP_PREFETCH_READ(p) __builtin_prefetch((p), 0, 3)
+#else
+#define VPP_LIKELY(x)   (x)
+#define VPP_UNLIKELY(x) (x)
+#define VPP_PREFETCH_READ(p) ((void)(p))
+#endif
+
 static inline bool videoIsPowerOfTwo(uint32_t value) {
     return value != 0u && (value & (value - 1u)) == 0u;
 }
@@ -155,18 +165,18 @@ static inline bool videoPacketRingIsShutdown(VIDEO_PACKET_RING* ring) {
 
 // Producer-only push. Returns false if full or shut down.
 static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, int length) {
-    if (ring == NULL || ring->items == NULL) {
+    if (VPP_UNLIKELY(ring == NULL || ring->items == NULL)) {
         return false;
     }
 
-    if (VPP_LOAD(&ring->shutdown, VPP_MO_ACQUIRE)) {
+    if (VPP_UNLIKELY(VPP_LOAD(&ring->shutdown, VPP_MO_ACQUIRE))) {
         return false;
     }
 
     uint32_t head = VPP_LOAD(&ring->head, VPP_MO_RELAXED);
-    if ((uint32_t)(head - ring->cachedTail) >= ring->capacity) {
+    if (VPP_UNLIKELY((uint32_t)(head - ring->cachedTail) >= ring->capacity)) {
         ring->cachedTail = VPP_LOAD(&ring->tail, VPP_MO_ACQUIRE);
-        if ((uint32_t)(head - ring->cachedTail) >= ring->capacity) {
+        if (VPP_UNLIKELY((uint32_t)(head - ring->cachedTail) >= ring->capacity)) {
             return false;
         }
     }
@@ -182,13 +192,13 @@ static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, in
 
 // Consumer-only pop. Returns false if empty.
 static inline bool videoPacketRingPop(VIDEO_PACKET_RING* ring, VIDEO_PACKET_RING_ITEM* outItem) {
-    if (ring == NULL || ring->items == NULL || outItem == NULL) {
+    if (VPP_UNLIKELY(ring == NULL || ring->items == NULL || outItem == NULL)) {
         return false;
     }
 
     uint32_t tail = VPP_LOAD(&ring->tail, VPP_MO_RELAXED);
     uint32_t avail = (uint32_t)(ring->cachedHead - tail);
-    if (avail == 0u || avail > ring->capacity) {
+    if (VPP_UNLIKELY(avail == 0u || avail > ring->capacity)) {
         ring->cachedHead = VPP_LOAD(&ring->head, VPP_MO_ACQUIRE);
         if (tail == ring->cachedHead) {
             return false;
@@ -197,6 +207,12 @@ static inline bool videoPacketRingPop(VIDEO_PACKET_RING* ring, VIDEO_PACKET_RING
 
     uint32_t slot = tail & ring->mask;
     *outItem = ring->items[slot];
+
+    // Prefetch next ring slot and current packet header into L1 cache (prfm pldl1keep on AArch64)
+    VPP_PREFETCH_READ(&ring->items[(tail + 1u) & ring->mask]);
+    if (VPP_LIKELY(outItem->buffer != NULL)) {
+        VPP_PREFETCH_READ(outItem->buffer);
+    }
 
     VPP_STORE(&ring->tail, tail + 1u, VPP_MO_RELEASE);
     return true;
@@ -346,23 +362,26 @@ static inline bool videoSlabPoolOwns(const VIDEO_SLAB_POOL* pool, const void* pt
 // Allocates a slot from the lock-free pool, or falls back to malloc() if
 // exhausted, uninitialized, or requestedSize exceeds pool->slotSize.
 static inline void* videoSlabPoolAlloc(VIDEO_SLAB_POOL* pool, size_t requestedSize) {
-    if (requestedSize == 0u) {
+    if (VPP_UNLIKELY(requestedSize == 0u)) {
         return NULL;
     }
 
-    if (pool != NULL && pool->slab != NULL && requestedSize <= pool->slotSize) {
+    if (VPP_LIKELY(pool != NULL && pool->slab != NULL && requestedSize <= pool->slotSize)) {
         uint64_t oldHead = VPP_LOAD(&pool->freeHead, VPP_MO_ACQUIRE);
         for (;;) {
             uint32_t idx = (uint32_t)(oldHead & 0xFFFFFFFFu);
-            if (idx == VIDEO_SLAB_INVALID_INDEX) {
+            if (VPP_UNLIKELY(idx == VIDEO_SLAB_INVALID_INDEX)) {
                 break;
             }
 
             uint32_t nextIdx = VPP_LOAD(&pool->nextFree[idx], VPP_MO_RELAXED);
+            if (VPP_LIKELY(nextIdx != VIDEO_SLAB_INVALID_INDEX)) {
+                VPP_PREFETCH_READ(&pool->nextFree[nextIdx]);
+            }
             uint32_t nextTag = (uint32_t)(oldHead >> 32) + 1u;
             uint64_t newHead = ((uint64_t)nextTag << 32) | (uint64_t)nextIdx;
 
-            if (VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_ACQ_REL, VPP_MO_ACQUIRE)) {
+            if (VPP_LIKELY(VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_ACQ_REL, VPP_MO_ACQUIRE))) {
                 VPP_FETCH_ADD(&pool->inUseCount, 1u, VPP_MO_RELAXED);
                 return (void*)(pool->slab + ((size_t)idx * pool->slotStride));
             }

@@ -15,6 +15,27 @@ extern "C" {
 namespace {
 constexpr size_t kDecoderBufferAlignment = 64;
 constexpr size_t kDecoderBufferSize = 1024 * 1024;
+
+#if defined(__aarch64__)
+static inline void fastCopyChunkAArch64(void* dst, const void* src, size_t len) {
+    auto* d = static_cast<uint8_t*>(dst);
+    const auto* s = static_cast<const uint8_t*>(src);
+    while (len >= 64) {
+        asm volatile(
+            "ldp q0, q1, [%[s]], #32\n\t"
+            "ldp q2, q3, [%[s]], #32\n\t"
+            "stp q0, q1, [%[d]], #32\n\t"
+            "stp q2, q3, [%[d]], #32\n\t"
+            : [d] "+r"(d), [s] "+r"(s)
+            :
+            : "v0", "v1", "v2", "v3", "memory");
+        len -= 64;
+    }
+    if (len > 0) {
+        std::memcpy(d, s, len);
+    }
+}
+#endif
 } // namespace
 
 FFmpegVideoDecoder::FFmpegVideoDecoder() = default;
@@ -46,8 +67,9 @@ int FFmpegVideoDecoder::configure_decoder_context() {
         return AVERROR(ENOMEM);
     }
 
-    // NVTEGRA hardware decode is driven single-threaded with AV_CODEC_FLAG_LOW_DELAY.
-    m_decoder_context->thread_type = FF_THREAD_FRAME;
+    // NVTEGRA hardware decode is driven single-threaded with AV_CODEC_FLAG_LOW_DELAY;
+    // thread_type = 0 avoids FFmpeg frame-threading wrapper overhead.
+    m_decoder_context->thread_type = 0;
     m_decoder_context->thread_count = 1;
 
     m_decoder_context->width = m_video_width;
@@ -294,7 +316,18 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
         while (entry != nullptr) {
             if (entry->length < 0 || entry->length > decode_unit->fullLength - length)
                 return DR_NEED_IDR;
+#if defined(__aarch64__)
+            if (entry->next != nullptr) {
+                asm volatile("prfm pldl1keep, [%0]" :: "r"(entry->next));
+                if (entry->next->data != nullptr) {
+                    asm volatile("prfm pldl1keep, [%0]" :: "r"(entry->next->data));
+                }
+            }
+            fastCopyChunkAArch64(m_ffmpeg_buffer + length, entry->data,
+                                 static_cast<size_t>(entry->length));
+#else
             memcpy(m_ffmpeg_buffer + length, entry->data, entry->length);
+#endif
             length += entry->length;
             entry = entry->next;
         }
@@ -420,7 +453,7 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
 }
 
 int FFmpegVideoDecoder::capabilities() const {
-    return CAPABILITY_SLICES_PER_FRAME(4);
+    return CAPABILITY_SLICES_PER_FRAME(4) | CAPABILITY_DIRECT_SUBMIT;
 }
 
 int FFmpegVideoDecoder::decode(char* indata, int inlen) {

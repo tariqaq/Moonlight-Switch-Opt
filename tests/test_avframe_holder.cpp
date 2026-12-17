@@ -345,7 +345,7 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(out != nullptr && consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 0);
 
-    // 2. No frame arrives -> times out cleanly (~3 ms) and returns stale bufferFrame.
+    // 2. No frame arrives -> times out cleanly (~10 ms) and returns stale bufferFrame.
     out = q.pop(&consumed);
     assert(out != nullptr && !consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 1);

@@ -103,12 +103,13 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         // Ultra-Low-Latency mode: present the newest decoded frame immediately
         // on VSync with zero startup buffering or scheduled holds. If NVDEC is
         // finishing a frame just after VSync, perform a short Just-In-Time
-        // micro-wait (up to 3 ms) to catch it in this VSync period instead of
+        // micro-wait (up to 10 ms; render+submit is <0.5 ms so >5 ms VSync
+        // margin remains) to catch it in this VSync period instead of
         // repeating the stale frame for a full 16.6 ms.
         if (queue.empty() && bufferFrame != nullptr) {
             m_waitingForFrame = true;
             m_frameReadyCv.wait_for(
-                lock, std::chrono::milliseconds(3),
+                lock, std::chrono::milliseconds(10),
                 [this] {
                     return !queue.empty() || !lowLatencyMode ||
                            bufferFrame == nullptr;
