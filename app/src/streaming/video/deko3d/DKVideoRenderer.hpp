@@ -98,6 +98,9 @@ class DKVideoRenderer : public IVideoRenderer {
 
     std::vector<FrameMapping> frameMappings;
     int currentMappingIndex = -1;
+    const AVFrame* m_last_mapped_frame = nullptr;
+    const uint8_t* m_last_mapped_data0 = nullptr;
+    const uint8_t* m_last_mapped_data1 = nullptr;
 
     int lumaTextureId = -1;
     int chromaTextureId = -1;

@@ -22,7 +22,7 @@
 
 // Maximum number of datagrams drained per non-blocking batch before
 // re-checking thread interruption and outer timeout logic.
-#define VIDEO_RECV_MAX_BATCH 64
+#define VIDEO_RECV_MAX_BATCH 128
 
 static RTP_VIDEO_QUEUE rtpQueue;
 

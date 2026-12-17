@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -105,6 +106,8 @@ private:
     bool startupBuffering = false;
     bool playoutResyncNeeded = false;
     mutable std::mutex m_mutex;
+    std::condition_variable m_frameReadyCv;
+    bool m_waitingForFrame = false;
     size_t fakeFrameUsedStat = 0;
     size_t framesDroppedStat = 0;
     size_t emptyQueueStat = 0;

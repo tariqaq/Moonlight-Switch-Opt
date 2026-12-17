@@ -599,6 +599,11 @@ void SwitchInputManager::handleKeyboard()
 
     if (hidGetKeyboardStates(&state, 1))
     {
+        const u64 anyKey = state.keys[0] | state.keys[1] | state.keys[2] | state.keys[3];
+        if (anyKey == 0 && !m_hid_keyboard_any_pressed)
+            return;
+        m_hid_keyboard_any_pressed = (anyKey != 0);
+
         for (int i = 0; i < 256; ++i)
         {
             auto is_pressed = (state.keys[i / 64] & (1ul << (i % 64))) != 0;

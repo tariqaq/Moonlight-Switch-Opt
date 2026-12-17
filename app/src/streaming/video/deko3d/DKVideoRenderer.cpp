@@ -656,6 +656,9 @@ void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
         m_frame_height = frame->height;
         frameMappings.clear();
         currentMappingIndex = -1;
+        m_last_mapped_frame = nullptr;
+        m_last_mapped_data0 = nullptr;
+        m_last_mapped_data1 = nullptr;
         updateFrameLayouts();
     }
 
@@ -665,8 +668,17 @@ void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
 }
 
 void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
+    if (!frame || lumaTextureId < 0 || chromaTextureId < 0)
+        return;
+
+    if (currentMappingIndex >= 0 && frame == m_last_mapped_frame &&
+        frame->data[0] == m_last_mapped_data0 &&
+        frame->data[1] == m_last_mapped_data1) {
+        return;
+    }
+
     AVNVTegraMap* map = av_nvtegra_frame_get_fbuf_map(frame);
-    if (!map || lumaTextureId < 0 || chromaTextureId < 0)
+    if (!map)
         return;
 
     uint32_t handle = av_nvtegra_map_get_handle(map);
@@ -676,15 +688,19 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
         static_cast<uint32_t>(frame->data[1] - frame->data[0]);
 
     int mappingIndex = -1;
-    if (currentMappingIndex >= 0 &&
-        currentMappingIndex < static_cast<int>(frameMappings.size())) {
-        const auto& currentMapping = frameMappings[currentMappingIndex];
-        if (currentMapping.handle == handle &&
-            currentMapping.cpuAddr == cpuAddr && currentMapping.size == size &&
-            currentMapping.chromaOffset == chromaOffset) {
-            return;
+        if (currentMappingIndex >= 0 &&
+            currentMappingIndex < static_cast<int>(frameMappings.size())) {
+            const auto& currentMapping = frameMappings[currentMappingIndex];
+            if (currentMapping.handle == handle &&
+                currentMapping.cpuAddr == cpuAddr &&
+                currentMapping.size == size &&
+                currentMapping.chromaOffset == chromaOffset) {
+                m_last_mapped_frame = frame;
+                m_last_mapped_data0 = frame->data[0];
+                m_last_mapped_data1 = frame->data[1];
+                return;
+            }
         }
-    }
 
     for (size_t i = 0; i < frameMappings.size(); ++i) {
         const auto& mapping = frameMappings[i];
@@ -737,6 +753,9 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
     } else {
         vctx->invalidateImageDescriptors(updateCmdbuf);
         currentMappingIndex = mappingIndex;
+        m_last_mapped_frame = frame;
+        m_last_mapped_data0 = frame->data[0];
+        m_last_mapped_data1 = frame->data[1];
     }
 
     queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
@@ -758,6 +777,9 @@ void DKVideoRenderer::invalidateHardwareResources() {
     queue.waitIdle();
     frameMappings.clear();
     currentMappingIndex = -1;
+    m_last_mapped_frame = nullptr;
+    m_last_mapped_data0 = nullptr;
+    m_last_mapped_data1 = nullptr;
 }
 
 void DKVideoRenderer::releaseImageSlots() {

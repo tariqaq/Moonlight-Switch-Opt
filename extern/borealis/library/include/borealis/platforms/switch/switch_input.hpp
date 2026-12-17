@@ -185,6 +185,7 @@ class SwitchInputManager : public InputManager
     bool motionSensorsActive                     = false;
 
     std::vector<bool> m_hid_keyboard_state;
+    bool m_hid_keyboard_any_pressed = false;
     std::unordered_map<int, BrlsKeyboardScancode> m_hid_brls_map;
     std::unordered_map<BrlsKeyboardScancode, int> m_brls_hid_map;
 

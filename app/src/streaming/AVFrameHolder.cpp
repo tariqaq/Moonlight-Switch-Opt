@@ -88,7 +88,7 @@ AVFrame* AVFrameQueue::pushTransferredAndAcquire(AVFrame* item) {
 }
 
 AVFrame* AVFrameQueue::pop(bool* consumed) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
 
     pushesSincePop = 0;
 
@@ -96,13 +96,33 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         *consumed = false;
     }
 
-    const auto now = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
     updateFrameCounterLocked(now);
 
     if (lowLatencyMode) {
         // Ultra-Low-Latency mode: present the newest decoded frame immediately
-        // on VSync with zero startup buffering or scheduled holds. Any older
-        // superseded frames are recycled immediately so latency never builds up.
+        // on VSync with zero startup buffering or scheduled holds. If NVDEC is
+        // finishing a frame just after VSync, perform a short Just-In-Time
+        // micro-wait (up to 3 ms) to catch it in this VSync period instead of
+        // repeating the stale frame for a full 16.6 ms.
+        if (queue.empty() && bufferFrame != nullptr) {
+            m_waitingForFrame = true;
+            m_frameReadyCv.wait_for(
+                lock, std::chrono::milliseconds(3),
+                [this] {
+                    return !queue.empty() || !lowLatencyMode ||
+                           bufferFrame == nullptr;
+                });
+            m_waitingForFrame = false;
+            if (!lowLatencyMode) {
+                return bufferFrame;
+            }
+            if (!queue.empty()) {
+                now = std::chrono::steady_clock::now();
+                updateFrameCounterLocked(now);
+            }
+        }
+
         if (queue.empty()) {
             if (bufferFrame) {
                 fakeFrameUsedStat++;
@@ -339,6 +359,9 @@ void AVFrameQueue::setLowLatencyMode(bool enabled) {
         playoutResyncNeeded = true;
         resetArrivalRateEstimatorLocked();
     }
+    if (m_waitingForFrame) {
+        m_frameReadyCv.notify_all();
+    }
 }
 
 bool AVFrameQueue::isLowLatencyMode() const {
@@ -444,6 +467,9 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
             recycleFrame(freeQueue, droppedFrame);
             framesDroppedStat++;
             overflowDropStat++;
+        }
+        if (m_waitingForFrame) {
+            m_frameReadyCv.notify_one();
         }
         return true;
     }
@@ -629,4 +655,7 @@ void AVFrameQueue::cleanup() {
     freeFrameQueue(freeQueue);
     queue = {};
     freeQueue = {};
+    if (m_waitingForFrame) {
+        m_frameReadyCv.notify_all();
+    }
 }

@@ -309,6 +309,53 @@ static void testPushTransferredAndAcquireAndArrivalLookup() {
     assert(g_activeRefs.load() == 0);
 }
 
+static void testUltraLowLatencyJitMicroWait() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+
+    // Seed bufferFrame so JIT micro-wait is active on empty queue.
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 100);
+    assert(q.pushTransferred(f1));
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 100);
+
+    // 1. Producer pushes a frame shortly after pop() starts waiting -> wakes immediately.
+    // Use a short steady_clock spin instead of sleep_for(1ms) because Windows'
+    // default timer tick is 15.6 ms, which would outlast the 3 ms wait window.
+    std::atomic<bool> startProducer{false};
+    std::thread producer([&]() {
+        while (!startProducer.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+        while (std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        AVFrame* f2 = q.acquireWriteFrame();
+        markDecoded(f2, 200);
+        assert(q.pushTransferred(f2));
+    });
+
+    startProducer.store(true, std::memory_order_release);
+    out = q.pop(&consumed);
+    producer.join();
+    assert(out != nullptr && consumed && out->pts == 200);
+    assert(q.getEmptyQueueStat() == 0);
+
+    // 2. No frame arrives -> times out cleanly (~3 ms) and returns stale bufferFrame.
+    out = q.pop(&consumed);
+    assert(out != nullptr && !consumed && out->pts == 200);
+    assert(q.getEmptyQueueStat() == 1);
+    assert(q.getFakeFrameUsage() == 1);
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
 int main() {
     testUltraLowLatencyBurstAndImmediatePresent();
     testUltraLowLatencyNonTransferPush();
@@ -316,6 +363,7 @@ int main() {
     testLiveModeSwitch();
     testConcurrentProducerConsumerUltraLowLatency();
     testPushTransferredAndAcquireAndArrivalLookup();
+    testUltraLowLatencyJitMicroWait();
     std::printf("test_avframe_holder: all tests passed\n");
     return 0;
 }
