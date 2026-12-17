@@ -8,6 +8,7 @@
 #include "streaming_input_overlay.hpp"
 #include "InputManager.hpp"
 #include <Limelight.h>
+#include <cmath>
 
 using namespace brls;
 
@@ -71,7 +72,7 @@ void StreamingInputOverlay::draw(NVGcontext* vg, float x, float y, float width,
 
     if (!isKeyboardOpen) {
 
-        ControllerState controller;
+        ControllerState controller{};
         Application::getPlatform()
             ->getInputManager()
             ->updateUnifiedControllerState(&controller);
@@ -133,21 +134,21 @@ void StreamingInputOverlay::draw(NVGcontext* vg, float x, float y, float width,
         }
 
         // Scroll
-        if (Settings::instance().swap_mouse_scroll())
-            scroll_y *= -1;
+        if (scroll_y != 0) {
+            if (Settings::instance().swap_mouse_scroll())
+                scroll_y *= -1;
 
-        std::chrono::high_resolution_clock::time_point timeNow =
-            std::chrono::high_resolution_clock::now();
-        static std::chrono::high_resolution_clock::time_point timeStamp =
-            timeNow;
+            const auto timeNow = std::chrono::steady_clock::now();
+            static auto timeStamp = timeNow;
 
-        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            timeNow - timeStamp)
-                            .count();
-        if (scroll_y != 0 && duration > 550 - abs(scroll_y) * 500) {
-            timeStamp = timeNow;
-            brls::Logger::info("Scroll sended: {}", scroll_y);
-            MoonlightInputManager::instance().sendMouseScroll({0, scroll_y > 0 ? 1.0f : -1.0f});
+            auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                timeNow - timeStamp)
+                                .count();
+            if ((float)duration > 550 - std::fabs(scroll_y) * 500) {
+                timeStamp = timeNow;
+                brls::Logger::info("Scroll sended: {}", scroll_y);
+                MoonlightInputManager::instance().sendMouseScroll({0, scroll_y > 0 ? 1.0f : -1.0f});
+            }
         }
     }
 }

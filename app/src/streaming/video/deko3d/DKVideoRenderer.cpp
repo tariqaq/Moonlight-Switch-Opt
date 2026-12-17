@@ -440,10 +440,6 @@ bool DKVideoRenderer::submitRcasPresentPass() {
     presentCmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                     rcasUniformBuffer.getGpuAddr(),
                                     rcasUniformBuffer.getSize());
-    presentCmdbuf.pushConstants(rcasUniformBuffer.getGpuAddr(),
-                                rcasUniformBuffer.getSize(), 0,
-                                sizeof(m_active_rcas_constants),
-                                &m_active_rcas_constants);
     presentCmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
 
     if (m_active_plan.clearPlan.marginCount > 0) {
@@ -529,6 +525,17 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
             dk_clarity::buildEasuNv12Constants(cfg, plan);
         m_active_rcas_constants = dk_clarity::buildRcasConstants(plan);
 
+        // Upload static UBOs once here instead of pushConstants every frame.
+        updateCmdMemRing.begin(updateCmdbuf);
+        updateCmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
+                                   easuUniformBuffer.getSize(), 0,
+                                   sizeof(easuConstants), &easuConstants);
+        updateCmdbuf.pushConstants(rcasUniformBuffer.getGpuAddr(),
+                                   rcasUniformBuffer.getSize(), 0,
+                                   sizeof(m_active_rcas_constants),
+                                   &m_active_rcas_constants);
+        queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
+
         // Pass 1: Direct NV12 -> exact YUV->RGB -> FSR1 EASU -> upscalingTargetImage
         // (No intermediate sourceTargetImage, no clearColor needed for opaque draw)
         dk::ImageView target{upscalingTargetImage};
@@ -547,9 +554,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  easuUniformBuffer.getGpuAddr(),
                                  easuUniformBuffer.getSize());
-        cmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
-                             easuUniformBuffer.getSize(), 0,
-                             sizeof(easuConstants), &easuConstants);
         cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
 
         // RCAS samples a cross-tile 5-tap neighborhood, so wait for all fragments
@@ -558,6 +562,12 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
     } else if (plan.mode == dk_clarity::PipelineMode::SinglePassEasu) {
         const dk_clarity::EasuNv12Constants easuConstants =
             dk_clarity::buildEasuNv12Constants(cfg, plan);
+
+        updateCmdMemRing.begin(updateCmdbuf);
+        updateCmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
+                                   easuUniformBuffer.getSize(), 0,
+                                   sizeof(easuConstants), &easuConstants);
+        queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
 
         // Single pass: Direct NV12 -> FSR1 EASU + folded IGN -> swapchain
         recordMarginClears(cmdbuf, plan.clearPlan);
@@ -578,9 +588,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  easuUniformBuffer.getGpuAddr(),
                                  easuUniformBuffer.getSize());
-        cmdbuf.pushConstants(easuUniformBuffer.getGpuAddr(),
-                             easuUniformBuffer.getSize(), 0,
-                             sizeof(easuConstants), &easuConstants);
         cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
 
         if (plan.clearPlan.marginCount > 0) {
@@ -592,6 +599,12 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
     {
         const dk_clarity::ClarityUniforms clarityUniforms =
             dk_clarity::buildClarityUniforms(cfg, plan);
+
+        updateCmdMemRing.begin(updateCmdbuf);
+        updateCmdbuf.pushConstants(clarityUniformBuffer.getGpuAddr(),
+                                   clarityUniformBuffer.getSize(), 0,
+                                   sizeof(clarityUniforms), &clarityUniforms);
+        queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
 
         // Single pass: Direct NV12 -> clarity_fsh (downscale/edge-chroma/CAS/IGN)
         // directly to the already-bound swapchain framebuffer (0 intermediate targets!)
@@ -613,9 +626,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  clarityUniformBuffer.getGpuAddr(),
                                  clarityUniformBuffer.getSize());
-        cmdbuf.pushConstants(clarityUniformBuffer.getGpuAddr(),
-                             clarityUniformBuffer.getSize(), 0,
-                             sizeof(clarityUniforms), &clarityUniforms);
         cmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
 
         if (plan.clearPlan.marginCount > 0) {

@@ -81,6 +81,12 @@ bool AVFrameQueue::pushTransferred(AVFrame* item) {
     return pushTransferredLocked(item);
 }
 
+AVFrame* AVFrameQueue::pushTransferredAndAcquire(AVFrame* item) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    pushTransferredLocked(item);
+    return acquireFrameLocked();
+}
+
 AVFrame* AVFrameQueue::pop(bool* consumed) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -92,30 +98,6 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
 
     const auto now = std::chrono::steady_clock::now();
     updateFrameCounterLocked(now);
-    if (!drawClockStarted) {
-        lastDraw = now;
-        drawClockStarted = true;
-    } else {
-        const auto drawInterval =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastDraw);
-        lastDraw = now;
-
-        // App suspension and debugger pauses must not turn into a large burst
-        // of overdue video frames when drawing resumes.
-        if (drawInterval <= std::chrono::nanoseconds::zero() ||
-            drawInterval > std::chrono::milliseconds(250)) {
-            averageDrawInterval = std::chrono::nanoseconds::zero();
-            frameCredit = 0.0;
-            if (!lowLatencyMode) {
-                playoutResyncNeeded = true;
-            }
-        } else if (averageDrawInterval == std::chrono::nanoseconds::zero()) {
-            averageDrawInterval = drawInterval;
-        } else {
-            averageDrawInterval =
-                (averageDrawInterval * 15 + drawInterval) / 16;
-        }
-    }
 
     if (lowLatencyMode) {
         // Ultra-Low-Latency mode: present the newest decoded frame immediately
@@ -147,6 +129,29 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         localClockPacedFrameStat++;
         countPresentedLocked(bufferFrame, now);
         return bufferFrame;
+    }
+
+    if (!drawClockStarted) {
+        lastDraw = now;
+        drawClockStarted = true;
+    } else {
+        const auto drawInterval =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastDraw);
+        lastDraw = now;
+
+        // App suspension and debugger pauses must not turn into a large burst
+        // of overdue video frames when drawing resumes.
+        if (drawInterval <= std::chrono::nanoseconds::zero() ||
+            drawInterval > std::chrono::milliseconds(250)) {
+            averageDrawInterval = std::chrono::nanoseconds::zero();
+            frameCredit = 0.0;
+            playoutResyncNeeded = true;
+        } else if (averageDrawInterval == std::chrono::nanoseconds::zero()) {
+            averageDrawInterval = drawInterval;
+        } else {
+            averageDrawInterval =
+                (averageDrawInterval * 15 + drawInterval) / 16;
+        }
     }
 
     if (startupBuffering && queue.size() <= targetBufferedFrames) {
@@ -328,6 +333,8 @@ void AVFrameQueue::setLowLatencyMode(bool enabled) {
             limit = std::min(limit, configuredCapacityLimit);
         }
         targetBufferedFrames = std::min<size_t>(kSmoothQueueSize - 1, limit - 1);
+        drawClockStarted = false;
+        averageDrawInterval = std::chrono::nanoseconds::zero();
         startupBuffering = true;
         playoutResyncNeeded = true;
         resetArrivalRateEstimatorLocked();
@@ -410,16 +417,13 @@ double AVFrameQueue::getEstimatedSourceFps() const {
 }
 
 AVFrame* AVFrameQueue::acquireFrameLocked() {
-    AVFrame* frame = nullptr;
     if (!freeQueue.empty()) {
-        frame = freeQueue.front();
+        AVFrame* frame = freeQueue.front();
         freeQueue.pop();
-        av_frame_unref(frame);
         return frame;
     }
 
-    frame = av_frame_alloc();
-    return frame;
+    return av_frame_alloc();
 }
 
 bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
@@ -428,7 +432,6 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
     }
 
     queue.push(item);
-    recordArrivalLocked(std::chrono::steady_clock::now());
     pushesSincePop++;
     maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 
@@ -444,6 +447,8 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
         }
         return true;
     }
+
+    recordArrivalLocked(std::chrono::steady_clock::now());
 
     if (queue.size() > limit) {
         const size_t keepFrames = targetBufferedFrames + 1;
@@ -537,7 +542,7 @@ void AVFrameQueue::trimToPlayoutWindowLocked() {
 void AVFrameQueue::recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival) {
     std::lock_guard<std::mutex> lock(m_mutex);
     arrivals[nextArrival] = {pts, arrival};
-    nextArrival = (nextArrival + 1) % arrivals.size();
+    nextArrival = (nextArrival + 1) & (arrivals.size() - 1);
 }
 
 FrameCounter AVFrameQueue::frameCounter() const {
@@ -572,7 +577,9 @@ void AVFrameQueue::updateFrameCounterLocked(std::chrono::steady_clock::time_poin
 
 void AVFrameQueue::countPresentedLocked(const AVFrame* frame, std::chrono::steady_clock::time_point now) {
     counterPresented++;
-    for (auto& arrival : arrivals) {
+    const size_t mask = arrivals.size() - 1;
+    for (size_t offset = 1; offset <= arrivals.size(); ++offset) {
+        auto& arrival = arrivals[(nextArrival - offset) & mask];
         if (arrival.pts == frame->pts && arrival.time != std::chrono::steady_clock::time_point{}) {
             counterLatency += now - arrival.time;
             counterLatencySamples++;

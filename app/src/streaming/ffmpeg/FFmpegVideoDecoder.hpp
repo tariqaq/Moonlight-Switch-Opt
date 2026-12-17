@@ -25,6 +25,7 @@ class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
     int finalize_decoder_setup();
 
     AVPacket* m_packet = nullptr;
+    AVFrame* m_staging_frame = nullptr;
     AVBufferRef* hw_device_ctx = nullptr;
     const AVCodec* m_decoder = nullptr;
     AVCodecContext* m_decoder_context = nullptr;

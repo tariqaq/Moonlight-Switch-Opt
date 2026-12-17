@@ -31,6 +31,7 @@ public:
 
     bool push(AVFrame* item);
     bool pushTransferred(AVFrame* item);
+    AVFrame* pushTransferredAndAcquire(AVFrame* item);
     AVFrame* pop(bool* consumed = nullptr);
     AVFrame* acquireWriteFrame();
     void recycleWriteFrame(AVFrame*& frame);
@@ -128,7 +129,12 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
         m_frame_queue.pushTransferred(frame);
     }
 
-    void get(const std::function<void(AVFrame*)>& fn, bool* consumed = nullptr) {
+    AVFrame* pushTransferredAndAcquire(AVFrame* frame) {
+        return m_frame_queue.pushTransferredAndAcquire(frame);
+    }
+
+    template <typename Fn>
+    void get(Fn&& fn, bool* consumed = nullptr) {
         auto frame = m_frame_queue.pop(consumed);
 
         if (frame) {

@@ -266,6 +266,8 @@ static void AudioReceiveThreadProc(void* context) {
         useSelect = false;
     }
 
+    bool hasReceivedData = false;
+
     waitingForAudioMs = 0;
     while (!PltIsThreadInterrupted(&receiveThread)) {
         if (packet == NULL) {
@@ -305,7 +307,9 @@ static void AudioReceiveThreadProc(void* context) {
 
         rtp = (PRTP_PACKET)&packet->data[0];
 
-        if (!atomic_exchange_explicit(&receivedDataFromPeer, true, memory_order_relaxed)) {
+        if (!hasReceivedData) {
+            hasReceivedData = true;
+            atomic_store_explicit(&receivedDataFromPeer, true, memory_order_relaxed);
             Limelog("Received first audio packet after %d ms\n", waitingForAudioMs);
 
             if (firstReceiveTime != 0) {

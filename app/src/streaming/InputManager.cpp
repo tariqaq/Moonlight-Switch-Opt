@@ -327,10 +327,10 @@ void MoonlightInputManager::dropInput() {
     LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MOUSE_LEFT);
 
     // Drop touchscreen state
-    for (const auto& id : activeTouchIDs) {
-        LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL, id.first, 0, 0, 0, 0, 0, LI_ROT_UNKNOWN);
+    for (size_t i = 0; i < activeTouchCount; i++) {
+        LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL, activeTouchIDs[i], 0, 0, 0, 0, 0, LI_ROT_UNKNOWN);
     }
-    activeTouchIDs.clear();
+    activeTouchCount = 0;
 
     // Drop keyboard state
     for (int i = BRLS_KBD_KEY_SPACE; i < BrlsKeyboardScancode::BRLS_KBD_KEY_LAST; i++) {
@@ -342,17 +342,36 @@ void MoonlightInputManager::dropInput() {
     inputDropped = res;
 }
 
-GamepadState MoonlightInputManager::getControllerState(int controllerNum,
-                                                       bool specialKey) {
+void MoonlightInputManager::addActiveTouchID(uint32_t id) {
+    for (size_t i = 0; i < activeTouchCount; i++) {
+        if (activeTouchIDs[i] == id)
+            return;
+    }
+    if (activeTouchCount < activeTouchIDs.size()) {
+        activeTouchIDs[activeTouchCount++] = id;
+    }
+}
+
+void MoonlightInputManager::removeActiveTouchID(uint32_t id) {
+    for (size_t i = 0; i < activeTouchCount; i++) {
+        if (activeTouchIDs[i] == id) {
+            activeTouchIDs[i] = activeTouchIDs[--activeTouchCount];
+            return;
+        }
+    }
+}
+
+GamepadState MoonlightInputManager::getControllerState(
+    int controllerNum, bool specialKey, const uint32_t comboMasks[3],
+    bool anyMultiButtonCombo, std::chrono::steady_clock::time_point now) {
     brls::ControllerState rawController{};
     brls::ControllerState controller{};
 
-    brls::Application::setSwapHalfJoyconStickToDpad(
-        Settings::instance().swap_joycon_stick_to_dpad());
     auto* inputManager = brls::Application::getPlatform()->getInputManager();
     inputManager->updateControllerState(&rawController, controllerNum);
     holdBackHeldWhileDisabled(controllerNum, rawController);
-    holdBackLocalCombos(controllerNum, rawController);
+    if (anyMultiButtonCombo)
+        holdBackLocalCombos(controllerNum, rawController, comboMasks, now);
 
     auto* switchInput = static_cast<brls::SwitchInputManager*>(inputManager);
     controller = switchInput->isHalfJoyConMappingActive(controllerNum)
@@ -477,6 +496,9 @@ void MoonlightInputManager::holdBackHeldWhileDisabled(
         return;
 
     uint32_t& held = heldWhileDisabled[controllerNum];
+    if (held == 0)
+        return;
+
     for (int i = 0; i < brls::_BUTTON_MAX; i++) {
         if (!controller.buttons[i])
             held &= ~(1U << i);
@@ -514,35 +536,27 @@ uint32_t ComboHold::update(uint32_t buttons, uint32_t combo,
 }
 
 void MoonlightInputManager::holdBackLocalCombos(
-    int controllerNum, brls::ControllerState& controller) {
+    int controllerNum, brls::ControllerState& controller,
+    const uint32_t comboMasks[3],
+    std::chrono::steady_clock::time_point now) {
     if (controllerNum < 0 || controllerNum >= GAMEPADS_MAX)
         return;
-
-    const KeyComboOptions* combos[3] = {
-        &Settings::instance().overlay_options(),
-        &Settings::instance().mouse_input_options(),
-        &Settings::instance().disconnect_options(),
-    };
 
     uint32_t buttons = 0;
     for (int i = 0; i < brls::_BUTTON_MAX; i++)
         buttons |= controller.buttons[i] ? 1U << i : 0;
 
-    const auto now = std::chrono::steady_clock::now();
     uint32_t forwarded = buttons;
     for (int i = 0; i < 3; i++) {
-        uint32_t combo = 0;
-        for (auto button : combos[i]->buttons)
-            combo |= 1U << button;
-
-        // A single button is the whole combo, so it is left to the host.
-        if ((combo & (combo - 1)) == 0)
+        if (comboMasks[i] == 0)
             continue;
-        forwarded &= comboHolds[controllerNum][i].update(buttons, combo, now);
+        forwarded &= comboHolds[controllerNum][i].update(buttons, comboMasks[i], now);
     }
 
-    for (int i = 0; i < brls::_BUTTON_MAX; i++)
-        controller.buttons[i] = forwarded & (1U << i);
+    if (forwarded != buttons) {
+        for (int i = 0; i < brls::_BUTTON_MAX; i++)
+            controller.buttons[i] = forwarded & (1U << i);
+    }
 }
 
 void MoonlightInputManager::handleControllers(bool specialKey) {
@@ -584,13 +598,39 @@ void MoonlightInputManager::handleControllers(bool specialKey) {
         }
     }
 
+    brls::Application::setSwapHalfJoyconStickToDpad(
+        Settings::instance().swap_joycon_stick_to_dpad());
+
+    uint32_t comboMasks[3] = {0, 0, 0};
+    const KeyComboOptions* combos[3] = {
+        &Settings::instance().overlay_options(),
+        &Settings::instance().mouse_input_options(),
+        &Settings::instance().disconnect_options(),
+    };
+    bool anyMultiButtonCombo = false;
+    for (int i = 0; i < 3; i++) {
+        uint32_t combo = 0;
+        for (auto button : combos[i]->buttons)
+            combo |= 1U << button;
+        // A single button is the whole combo, so it is left to the host.
+        if ((combo & (combo - 1)) != 0) {
+            comboMasks[i] = combo;
+            anyMultiButtonCombo = true;
+        }
+    }
+    const auto now = anyMultiButtonCombo
+                         ? std::chrono::steady_clock::now()
+                         : std::chrono::steady_clock::time_point{};
+
     for (int i = 0; i < GAMEPADS_MAX; i++) {
         if (!(announcedControllers & (1 << i)))
             continue;
 
-        GamepadState gamepadState = connected & (1 << i)
-                                        ? getControllerState(i, specialKey)
-                                        : GamepadState{};
+        GamepadState gamepadState =
+            connected & (1 << i)
+                ? getControllerState(i, specialKey, comboMasks,
+                                     anyMultiButtonCombo, now)
+                : GamepadState{};
 
         if (newStream || !gamepadState.is_equal(lastGamepadStates[i])) {
             lastGamepadStates[i] = gamepadState;
@@ -616,19 +656,20 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     states.clear();
 
     auto* inputManager = brls::Application::getPlatform()->getInputManager();
-    inputManager->updateUnifiedControllerState(&rawController);
     inputManager->updateMouseStates(&mouse);
-    controller = mapController(rawController);
-
     inputManager->updateTouchStates(&states);
 
+    const bool touchscreenMouseMode = Settings::instance().touchscreen_mouse_mode();
+
     // Do not use gamepad for mouse control assist if touchscreen mode enabled
-    bool specialKey = !ignoreTouch && !Settings::instance().touchscreen_mouse_mode() && states.size() == 1;
+    const bool specialKey = !ignoreTouch && !touchscreenMouseMode && states.size() == 1;
 
     handleControllers(specialKey);
 
     float stickScrolling = 0;
     if (specialKey) {
+        inputManager->updateUnifiedControllerState(&rawController);
+        controller = mapController(rawController);
         stickScrolling =
             applyStickScrollDeadzone(controller.axes[brls::LEFT_Y],
                                      Settings::instance().get_deadzone_stick_left()) +
@@ -639,7 +680,7 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
     static MouseStateS lastMouseState;
 
     MouseStateS mouseState;
-    if (!Settings::instance().touchscreen_mouse_mode()) {
+    if (!touchscreenMouseMode) {
         mouseState = {
             .scroll_y = stickScrolling,
             .l_pressed = (specialKey && controller.buttons[brls::BUTTON_RT]) || mouse.leftButton,
@@ -685,22 +726,22 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
                                rb);
     }
 
-    std::chrono::high_resolution_clock::time_point timeNow =
-        std::chrono::high_resolution_clock::now();
-    static std::chrono::high_resolution_clock::time_point timeStamp = timeNow;
+    if (mouseState.scroll_y != 0) {
+        const auto timeNow = std::chrono::steady_clock::now();
+        static auto timeStamp = timeNow;
 
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        timeNow - timeStamp)
-                        .count();
-    if (mouseState.scroll_y != 0 &&
-        (float)duration > 550 - std::fabs(mouseState.scroll_y) * 500) {
-        timeStamp = timeNow;
-        brls::Logger::info("Scroll sended: {}", mouseState.scroll_y);
-        lastMouseState.scroll_y = mouseState.scroll_y;
-        sendMouseScroll({0, mouseState.scroll_y > 0 ? 1.0f : -1.0f});
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            timeNow - timeStamp)
+                            .count();
+        if ((float)duration > 550 - std::fabs(mouseState.scroll_y) * 500) {
+            timeStamp = timeNow;
+            brls::Logger::info("Scroll sended: {}", mouseState.scroll_y);
+            lastMouseState.scroll_y = mouseState.scroll_y;
+            sendMouseScroll({0, mouseState.scroll_y > 0 ? 1.0f : -1.0f});
+        }
     }
 
-    if (!Settings::instance().touchscreen_mouse_mode()) {
+    if (!touchscreenMouseMode) {
         // Do not process touch events, useful if onscreen keyboard is presented
         if (ignoreTouch) {
             return;
@@ -740,9 +781,9 @@ void MoonlightInputManager::handleInput(bool ignoreTouch) {
             }
 
             if (touch.phase != TouchPhase::NONE) {
-                activeTouchIDs.insert(std::pair(touch.fingerId, true));
+                addActiveTouchID(touch.fingerId);
             } else {
-                activeTouchIDs.erase(touch.fingerId);
+                removeActiveTouchID(touch.fingerId);
             }
 
             if (LiSendTouchEvent(eventType, touch.fingerId,
@@ -775,10 +816,8 @@ short MoonlightInputManager::connectedControllers() {
 }
 
 brls::ControllerState
-MoonlightInputManager::mapController(brls::ControllerState controller) {
+MoonlightInputManager::mapController(const brls::ControllerState& controller) const {
     brls::ControllerState result{};
-
-    std::fill(result.buttons, result.buttons + sizeof(result.buttons), false);
 
     for (int i = 0; i < _AXES_MAX; i++)
         result.axes[i] = controller.axes[i];

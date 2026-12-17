@@ -76,11 +76,13 @@ typedef struct _VIDEO_PACKET_RING {
     uint32_t capacity;
     uint32_t mask;
 
-    // Producer write cursor (isolated cache line)
+    // Producer write cursor & cached consumer tail (isolated cache line)
     VPP_ALIGNAS(VIDEO_CACHE_LINE_SIZE) VPP_ATOMIC(uint32_t) head;
+    uint32_t cachedTail;
 
-    // Consumer read cursor (isolated cache line)
+    // Consumer read cursor & cached producer head (isolated cache line)
     VPP_ALIGNAS(VIDEO_CACHE_LINE_SIZE) VPP_ATOMIC(uint32_t) tail;
+    uint32_t cachedHead;
 
     // Shutdown & sleep/wake coordination (isolated cache line)
     VPP_ALIGNAS(VIDEO_CACHE_LINE_SIZE) VPP_ATOMIC(bool) shutdown;
@@ -97,7 +99,9 @@ static inline bool videoPacketRingInit(VIDEO_PACKET_RING* ring, uint32_t capacit
     ring->capacity = 0u;
     ring->mask = 0u;
     VPP_INIT_U32(&ring->head, 0u);
+    ring->cachedTail = 0u;
     VPP_INIT_U32(&ring->tail, 0u);
+    ring->cachedHead = 0u;
     VPP_INIT_BOOL(&ring->shutdown, false);
     VPP_INIT_BOOL(&ring->consumerWaiting, false);
 
@@ -126,7 +130,9 @@ static inline void videoPacketRingDestroy(VIDEO_PACKET_RING* ring) {
     ring->capacity = 0u;
     ring->mask = 0u;
     VPP_STORE(&ring->head, 0u, VPP_MO_RELAXED);
+    ring->cachedTail = 0u;
     VPP_STORE(&ring->tail, 0u, VPP_MO_RELAXED);
+    ring->cachedHead = 0u;
     VPP_STORE(&ring->shutdown, false, VPP_MO_RELAXED);
     VPP_STORE(&ring->consumerWaiting, false, VPP_MO_RELAXED);
 }
@@ -158,9 +164,11 @@ static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, in
     }
 
     uint32_t head = VPP_LOAD(&ring->head, VPP_MO_RELAXED);
-    uint32_t tail = VPP_LOAD(&ring->tail, VPP_MO_ACQUIRE);
-    if ((uint32_t)(head - tail) >= ring->capacity) {
-        return false;
+    if ((uint32_t)(head - ring->cachedTail) >= ring->capacity) {
+        ring->cachedTail = VPP_LOAD(&ring->tail, VPP_MO_ACQUIRE);
+        if ((uint32_t)(head - ring->cachedTail) >= ring->capacity) {
+            return false;
+        }
     }
 
     uint32_t slot = head & ring->mask;
@@ -179,9 +187,12 @@ static inline bool videoPacketRingPop(VIDEO_PACKET_RING* ring, VIDEO_PACKET_RING
     }
 
     uint32_t tail = VPP_LOAD(&ring->tail, VPP_MO_RELAXED);
-    uint32_t head = VPP_LOAD(&ring->head, VPP_MO_ACQUIRE);
-    if (tail == head) {
-        return false;
+    uint32_t avail = (uint32_t)(ring->cachedHead - tail);
+    if (avail == 0u || avail > ring->capacity) {
+        ring->cachedHead = VPP_LOAD(&ring->head, VPP_MO_ACQUIRE);
+        if (tail == ring->cachedHead) {
+            return false;
+        }
     }
 
     uint32_t slot = tail & ring->mask;
@@ -371,18 +382,25 @@ static inline void videoSlabPoolFree(VIDEO_SLAB_POOL* pool, void* ptr) {
         return;
     }
 
-    if (videoSlabPoolOwns(pool, ptr)) {
-        uint32_t idx = (uint32_t)(((uintptr_t)ptr - (uintptr_t)pool->slab) / pool->slotStride);
-        uint64_t oldHead = VPP_LOAD(&pool->freeHead, VPP_MO_RELAXED);
-        for (;;) {
-            uint32_t oldIdx = (uint32_t)(oldHead & 0xFFFFFFFFu);
-            VPP_STORE(&pool->nextFree[idx], oldIdx, VPP_MO_RELAXED);
-            uint32_t nextTag = (uint32_t)(oldHead >> 32) + 1u;
-            uint64_t newHead = ((uint64_t)nextTag << 32) | (uint64_t)idx;
+    if (pool != NULL && pool->slab != NULL) {
+        uintptr_t p = (uintptr_t)ptr;
+        uintptr_t base = (uintptr_t)pool->slab;
+        if (p >= base && p < base + pool->slabBytes) {
+            uintptr_t offset = p - base;
+            uint32_t idx = (uint32_t)(offset / pool->slotStride);
+            if ((size_t)idx * pool->slotStride == offset) {
+                uint64_t oldHead = VPP_LOAD(&pool->freeHead, VPP_MO_RELAXED);
+                for (;;) {
+                    uint32_t oldIdx = (uint32_t)(oldHead & 0xFFFFFFFFu);
+                    VPP_STORE(&pool->nextFree[idx], oldIdx, VPP_MO_RELAXED);
+                    uint32_t nextTag = (uint32_t)(oldHead >> 32) + 1u;
+                    uint64_t newHead = ((uint64_t)nextTag << 32) | (uint64_t)idx;
 
-            if (VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_RELEASE, VPP_MO_RELAXED)) {
-                VPP_FETCH_SUB(&pool->inUseCount, 1u, VPP_MO_RELAXED);
-                return;
+                    if (VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_RELEASE, VPP_MO_RELAXED)) {
+                        VPP_FETCH_SUB(&pool->inUseCount, 1u, VPP_MO_RELAXED);
+                        return;
+                    }
+                }
             }
         }
     }

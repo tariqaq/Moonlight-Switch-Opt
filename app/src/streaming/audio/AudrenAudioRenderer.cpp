@@ -17,10 +17,10 @@ static const uint8_t m_sink_channels[] = {0, 1};
 namespace {
 
 // Audio waiting in moonlight-common-c or in audren beyond these limits is
-// dropped, so a Wi-Fi stall cannot leave a permanent delay behind it. The
-// pending limit matches the desktop Moonlight clients.
-constexpr int MAX_PENDING_MS = 30;
-constexpr int MAX_QUEUED_MS = 40;
+// dropped, so a Wi-Fi stall cannot leave a permanent delay behind it.
+// 30 ms queued = 6x 5 ms Opus packets of jitter reserve in audren.
+constexpr int MAX_PENDING_MS = 25;
+constexpr int MAX_QUEUED_MS = 30;
 
 // 1.5 ms at 48 kHz: the audio after a drop fades in from where the dropped
 // packet would have started.
@@ -30,8 +30,9 @@ void applyVolume(s16* buffer, size_t sampleCount, int volume) {
     if (volume == 100)
         return;
 
+    const int scale = (volume * 32768 + 50) / 100;
     for (size_t i = 0; i < sampleCount; i++) {
-        const int scaled = (static_cast<int>(buffer[i]) * volume) / 100;
+        const int scaled = (static_cast<int>(buffer[i]) * scale) >> 15;
         buffer[i] = static_cast<s16>(std::min<int>(SHRT_MAX, std::max<int>(SHRT_MIN, scaled)));
     }
 }
@@ -40,7 +41,7 @@ void applyVolume(s16* buffer, size_t sampleCount, int volume) {
 
 static const AudioRendererConfig m_ar_config = {
     .output_rate = AudioRendererOutputRate_48kHz,
-    .num_voices = 24,
+    .num_voices = 1,
     .num_effects = 0,
     .num_sinks = 1,
     .num_mix_objs = 1,
@@ -207,13 +208,20 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
     if (decoded <= 0)
         return;
 
-    // Refresh the wave buffer states once per packet.
-    audrvUpdate(&m_driver);
+    // Avoid an extra audren IPC round-trip per 5 ms packet in steady state:
+    // the trailing audrvUpdate() from the previous packet already refreshed
+    // wavebuf states. Only refresh early if we appear full or over-queued.
+    bool overQueued = queued_ms() > MAX_QUEUED_MS;
+    ssize_t index = overQueued ? -1 : free_wavebuf_index();
+    if (overQueued || index < 0) {
+        audrvUpdate(&m_driver);
+        overQueued = queued_ms() > MAX_QUEUED_MS;
+        index = overQueued ? -1 : free_wavebuf_index();
+    }
 
-    ssize_t index = -1;
     if (LiGetPendingAudioDuration() > MAX_PENDING_MS ||
-        queued_ms() > MAX_QUEUED_MS ||
-        (index = free_wavebuf_index()) < 0) {
+        overQueued ||
+        index < 0) {
         m_dropped_packets++;
         if (m_fade_frames == 0) {
             m_fade_frames = std::min(decoded, FADE_FRAMES);

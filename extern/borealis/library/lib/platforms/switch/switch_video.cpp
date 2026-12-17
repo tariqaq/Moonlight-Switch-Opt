@@ -243,16 +243,16 @@ void SwitchVideoContext::beginFrame()
     if (this->displayResolutionChangeEventReady && R_SUCCEEDED(eventWait(&this->defaultDisplayResolutionChangeEvent, 0)))
         this->resetFramebuffer();
 
-    // Wait for the previous frame's GPU/NVDEC work to finish before acquiring the
-    // next double-buffered swapchain image so frames cannot pile up and command
-    // buffers/descriptors are never overwritten while in flight.
+    // Acquire the next swapchain slot first so VSync wait overlaps with the
+    // previous frame's GPU completion, then wait on the completion fence so
+    // command buffers/descriptors are never overwritten while in flight.
+    this->imageSlot = this->queue.acquireImage(this->swapchain);
+
     if (this->frameFencePending)
     {
         this->frameFence.wait();
         this->frameFencePending = false;
     }
-
-    this->imageSlot = this->queue.acquireImage(this->swapchain);
 
     // Invalidate cached Switch controller state right after VSync/image acquire
     // so streaming input samples fresh post-VSync HID state once per frame.

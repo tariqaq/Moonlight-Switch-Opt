@@ -125,7 +125,7 @@ struct ClarityUniforms {
     alignas(16) float offset_pad[4];   // xyz = YUV offset, w = unused
     alignas(16) float frame_info[4];   // xy = frameSize, zw = invFrameSize
     alignas(16) float clarity_ctrl[4]; // x = sharpness, y = artifactThreshold, z = chromaSharpness, w = downscaleMode
-    alignas(16) float deband_ctrl[4];  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = unused
+    alignas(16) float deband_ctrl[4];  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = invLumaRangeScale
 };
 
 static_assert(sizeof(ClarityUniforms) == 112,
@@ -435,7 +435,7 @@ inline ClarityUniforms buildClarityUniforms(const RenderConfig& cfg,
     // Maps limited-range luma [16/255, 235/255] onto [0, 1] for consistent
     // contrast gating and CAS overshoot protection across limited/full range.
     u.deband_ctrl[2] = cfg.colorFull ? 1.0f : (255.0f / 219.0f);
-    u.deband_ctrl[3] = 0.0f;
+    u.deband_ctrl[3] = cfg.colorFull ? 1.0f : (219.0f / 255.0f);
 
     return u;
 }

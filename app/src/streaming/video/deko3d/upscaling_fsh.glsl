@@ -57,36 +57,19 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     float maxCh = max(rgb.r, max(rgb.g, rgb.b));
     float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
-    rgb += ((strength / 255.0) * noise - (strength / 510.0)) * blackGuard;
+    rgb += (strength * (1.0 / 255.0)) * (noise - 0.5) * blackGuard;
     return rgb;
 }
 
-ivec2 FsrEasuClampCoord(ivec2 p)
-{
-    ivec2 size = textureSize(plane0, 0);
-    return clamp(p, ivec2(0), size - ivec2(1));
-}
-
-vec3 FsrEasuLoadF(ivec2 p)
-{
-    ivec2 cp = FsrEasuClampCoord(p);
-    float y = texelFetch(plane0, cp, 0).r;
-    vec2 invSize = uintBitsToFloat(u.con1.xy);
-    vec2 uv = (vec2(cp) + vec2(0.5)) * invSize;
-    vec2 cbcr = texture(plane1, uv).rg;
-    vec3 yuv = vec3(y, cbcr.x, cbcr.y) - u.offset_pad.xyz;
-    return clamp(u.yuvmat * yuv, 0.0, 1.0);
-}
-
 void FsrEasuTapF(
-    inout vec3 aC,
+    inout float aY,
     inout float aW,
     vec2 off,
     vec2 dir,
     vec2 len,
     float lob,
     float clp,
-    vec3 c)
+    float y)
 {
     vec2 v;
     v.x = (off.x * dir.x) + (off.y * dir.y);
@@ -100,7 +83,7 @@ void FsrEasuTapF(
     wA *= wA;
     wB = (25.0 / 16.0) * wB - (25.0 / 16.0 - 1.0);
     float w = wB * wA;
-    aC += c * w;
+    aY += y * w;
     aW += w;
 }
 
@@ -156,34 +139,30 @@ void FsrEasuSetF(
 void FsrEasuF(out vec3 pix, uvec2 ip, uvec4 con0, uvec4 con1, uvec4 con2, uvec4 con3)
 {
     vec2 pp = vec2(ip) * uintBitsToFloat(con0.xy) + uintBitsToFloat(con0.zw);
-    ivec2 f = ivec2(floor(pp));
-    pp -= floor(pp);
+    vec2 fp = floor(pp);
+    pp -= fp;
 
-    vec3 b = FsrEasuLoadF(f + ivec2(0, -1));
-    vec3 c = FsrEasuLoadF(f + ivec2(1, -1));
-    vec3 e = FsrEasuLoadF(f + ivec2(-1, 0));
-    vec3 ff = FsrEasuLoadF(f + ivec2(0, 0));
-    vec3 g = FsrEasuLoadF(f + ivec2(1, 0));
-    vec3 h = FsrEasuLoadF(f + ivec2(2, 0));
-    vec3 i = FsrEasuLoadF(f + ivec2(-1, 1));
-    vec3 j = FsrEasuLoadF(f + ivec2(0, 1));
-    vec3 k = FsrEasuLoadF(f + ivec2(1, 1));
-    vec3 l = FsrEasuLoadF(f + ivec2(2, 1));
-    vec3 n = FsrEasuLoadF(f + ivec2(0, 2));
-    vec3 o = FsrEasuLoadF(f + ivec2(1, 2));
+    // 4 hardware textureGather(plane0) calls fetch all 12 luma taps directly in
+    // YUV space (instead of 12 texelFetch + 12 textureSize + 12 chroma + 12 mat3).
+    vec2 invSize = uintBitsToFloat(con1.xy);
+    vec4 gTop = textureGather(plane0, (fp + vec2(1.0, 0.0)) * invSize, 0);
+    vec4 gLft = textureGather(plane0, (fp + vec2(0.0, 1.0)) * invSize, 0);
+    vec4 gRgt = textureGather(plane0, (fp + vec2(2.0, 1.0)) * invSize, 0);
+    vec4 gBot = textureGather(plane0, (fp + vec2(1.0, 2.0)) * invSize, 0);
 
-    float bL = b.b * 0.5 + (b.r * 0.5 + b.g);
-    float cL = c.b * 0.5 + (c.r * 0.5 + c.g);
-    float iL = i.b * 0.5 + (i.r * 0.5 + i.g);
-    float jL = j.b * 0.5 + (j.r * 0.5 + j.g);
-    float fL = ff.b * 0.5 + (ff.r * 0.5 + ff.g);
-    float eL = e.b * 0.5 + (e.r * 0.5 + e.g);
-    float kL = k.b * 0.5 + (k.r * 0.5 + k.g);
-    float lL = l.b * 0.5 + (l.r * 0.5 + l.g);
-    float hL = h.b * 0.5 + (h.r * 0.5 + h.g);
-    float gL = g.b * 0.5 + (g.r * 0.5 + g.g);
-    float oL = o.b * 0.5 + (o.r * 0.5 + o.g);
-    float nL = n.b * 0.5 + (n.r * 0.5 + n.g);
+    // GLSL textureGather order: x=(0,1), y=(1,1), z=(1,0), w=(0,0)
+    float bL = gTop.w;
+    float cL = gTop.z;
+    float fL = gTop.x;
+    float gL = gTop.y;
+    float eL = gLft.w;
+    float iL = gLft.x;
+    float jL = gLft.y;
+    float hL = gRgt.z;
+    float kL = gRgt.x;
+    float lL = gRgt.y;
+    float nL = gBot.x;
+    float oL = gBot.y;
 
     vec2 dir = vec2(0.0);
     float len = 0.0;
@@ -207,24 +186,28 @@ void FsrEasuF(out vec3 pix, uvec2 ip, uvec4 con0, uvec4 con1, uvec4 con2, uvec4 
     float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
     float clp = APrxLoRcpF1(lob);
 
-    vec3 min4 = min(AMin3F3(ff, g, j), k);
-    vec3 max4 = max(AMax3F3(ff, g, j), k);
-    vec3 aC = vec3(0.0);
+    float min4 = min(min(fL, gL), min(jL, kL));
+    float max4 = max(max(fL, gL), max(jL, kL));
+    float aY = 0.0;
     float aW = 0.0;
-    FsrEasuTapF(aC, aW, vec2(0.0, -1.0) - pp, dir, len2, lob, clp, b);
-    FsrEasuTapF(aC, aW, vec2(1.0, -1.0) - pp, dir, len2, lob, clp, c);
-    FsrEasuTapF(aC, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, i);
-    FsrEasuTapF(aC, aW, vec2(0.0, 1.0) - pp, dir, len2, lob, clp, j);
-    FsrEasuTapF(aC, aW, vec2(0.0, 0.0) - pp, dir, len2, lob, clp, ff);
-    FsrEasuTapF(aC, aW, vec2(-1.0, 0.0) - pp, dir, len2, lob, clp, e);
-    FsrEasuTapF(aC, aW, vec2(1.0, 1.0) - pp, dir, len2, lob, clp, k);
-    FsrEasuTapF(aC, aW, vec2(2.0, 1.0) - pp, dir, len2, lob, clp, l);
-    FsrEasuTapF(aC, aW, vec2(2.0, 0.0) - pp, dir, len2, lob, clp, h);
-    FsrEasuTapF(aC, aW, vec2(1.0, 0.0) - pp, dir, len2, lob, clp, g);
-    FsrEasuTapF(aC, aW, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, o);
-    FsrEasuTapF(aC, aW, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, n);
+    FsrEasuTapF(aY, aW, vec2(0.0, -1.0) - pp, dir, len2, lob, clp, bL);
+    FsrEasuTapF(aY, aW, vec2(1.0, -1.0) - pp, dir, len2, lob, clp, cL);
+    FsrEasuTapF(aY, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, iL);
+    FsrEasuTapF(aY, aW, vec2(0.0, 1.0) - pp, dir, len2, lob, clp, jL);
+    FsrEasuTapF(aY, aW, vec2(0.0, 0.0) - pp, dir, len2, lob, clp, fL);
+    FsrEasuTapF(aY, aW, vec2(-1.0, 0.0) - pp, dir, len2, lob, clp, eL);
+    FsrEasuTapF(aY, aW, vec2(1.0, 1.0) - pp, dir, len2, lob, clp, kL);
+    FsrEasuTapF(aY, aW, vec2(2.0, 1.0) - pp, dir, len2, lob, clp, lL);
+    FsrEasuTapF(aY, aW, vec2(2.0, 0.0) - pp, dir, len2, lob, clp, hL);
+    FsrEasuTapF(aY, aW, vec2(1.0, 0.0) - pp, dir, len2, lob, clp, gL);
+    FsrEasuTapF(aY, aW, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, oL);
+    FsrEasuTapF(aY, aW, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, nL);
 
-    pix = min(max4, max(min4, aC * vec3(ARcpF1(aW))));
+    float yOut = min(max4, max(min4, aY * ARcpF1(aW)));
+    vec2 chromaUv = (fp + pp + vec2(0.5)) * invSize;
+    vec2 cbcr = texture(plane1, chromaUv).rg;
+    vec3 yuv = vec3(yOut, cbcr.x, cbcr.y) - u.offset_pad.xyz;
+    pix = clamp(u.yuvmat * yuv, 0.0, 1.0);
 }
 
 void main()

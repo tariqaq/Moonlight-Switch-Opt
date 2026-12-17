@@ -10,6 +10,7 @@
 #include "Singleton.hpp"
 #include "keyboard_view.hpp"
 #include <borealis.hpp>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -25,7 +26,7 @@ struct GamepadState {
     short rightStickX = 0;
     short rightStickY = 0;
 
-    bool is_equal(GamepadState other) {
+    bool is_equal(const GamepadState& other) const {
         return buttonFlags == other.buttonFlags &&
                leftTrigger == other.leftTrigger &&
                rightTrigger == other.rightTrigger &&
@@ -97,7 +98,8 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
     uint32_t heldWhileDisabled[GAMEPADS_MAX] = {};
     brls::ControllerButton mappingButtons[brls::_BUTTON_MAX];
     std::optional<brls::PanGestureStatus> panStatus;
-    std::map<uint32_t, bool> activeTouchIDs;
+    std::array<uint32_t, 16> activeTouchIDs{};
+    size_t activeTouchCount = 0;
     brls::Point desktopMouseRemainder = {0, 0};
     brls::Point desktopScrollRemainder = {0, 0};
     brls::Point scrollLogInput = {0, 0};
@@ -115,13 +117,20 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
     std::atomic<bool> resetControllers = true;
     short announcedControllers = 0;
 
-    brls::ControllerState mapController(brls::ControllerState controller);
+    brls::ControllerState mapController(const brls::ControllerState& controller) const;
     static short glfwKeyToVKKey(brls::BrlsKeyboardScancode key);
     void sendRelativeMouseMove(brls::Point offset);
     void handleDesktopMouseScroll(brls::Point scroll);
+    void addActiveTouchID(uint32_t id);
+    void removeActiveTouchID(uint32_t id);
 
-    GamepadState getControllerState(int controllerNum, bool specialKey);
-    void holdBackLocalCombos(int controllerNum, brls::ControllerState& controller);
+    GamepadState getControllerState(int controllerNum, bool specialKey,
+                                    const uint32_t comboMasks[3],
+                                    bool anyMultiButtonCombo,
+                                    std::chrono::steady_clock::time_point now);
+    void holdBackLocalCombos(int controllerNum, brls::ControllerState& controller,
+                             const uint32_t comboMasks[3],
+                             std::chrono::steady_clock::time_point now);
     void holdBackHeldWhileDisabled(int controllerNum, brls::ControllerState& controller);
     void handleControllers(bool specialKey);
 

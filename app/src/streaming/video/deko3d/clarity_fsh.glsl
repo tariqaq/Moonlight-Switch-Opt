@@ -12,7 +12,7 @@ layout (std140, binding = 0) uniform ClarityUniforms
     vec4 offset_pad;   // xyz = YUV offset, w = unused
     vec4 frame_info;   // xy = frameSize, zw = invFrameSize
     vec4 clarity_ctrl; // x = sharpness, y = artifactThreshold, z = chromaSharpness, w = downscaleMode
-    vec4 deband_ctrl;  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = unused
+    vec4 deband_ctrl;  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = invLumaRangeScale
 } u;
 
 float interleavedGradientNoise(vec2 pos)
@@ -26,7 +26,7 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     float maxCh = max(rgb.r, max(rgb.g, rgb.b));
     float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
-    rgb += ((strength / 255.0) * noise - (strength / 510.0)) * blackGuard;
+    rgb += (strength * (1.0 / 255.0)) * (noise - 0.5) * blackGuard;
     return rgb;
 }
 
@@ -116,12 +116,13 @@ vec2 sampleEdgeAlignedChroma(vec2 uv, float yRef, float localContrast, float chr
     float w01 = ((1.0 - f.x) * f.y        ) / (eps + dy01 * dy01);
     float w11 = (f.x         * f.y        ) / (eps + dy11 * dy11);
 
-    vec2 c00 = texture(plane1, uv00).rg;
-    vec2 c10 = texture(plane1, uv10).rg;
-    vec2 c01 = texture(plane1, uv01).rg;
-    vec2 c11 = texture(plane1, uv11).rg;
+    vec2 uvGather = (cBase + vec2(1.0)) * invChromaSize;
+    vec4 cb = textureGather(plane1, uvGather, 0);
+    vec4 cr = textureGather(plane1, uvGather, 1);
 
-    vec2 chromaEdge = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) /
+    // GLSL textureGather order: x=(0,1), y=(1,1), z=(1,0), w=(0,0)
+    vec4 wVec = vec4(w01, w11, w10, w00);
+    vec2 chromaEdge = vec2(dot(cb, wVec), dot(cr, wVec)) /
                       max(w00 + w10 + w01 + w11, 1e-5);
 
     return mix(chromaBilinear, chromaEdge, edgeBlend);
@@ -193,7 +194,7 @@ void main()
             float ySharpN = (yCN + w * (yNN + ySN + yWN + yEN)) / (1.0 + 4.0 * w);
             ySharpN = clamp(ySharpN, mn, mx);
 
-            yC += (ySharpN - yCN) / max(lumaScale, 1e-5);
+            yC += (ySharpN - yCN) * u.deband_ctrl.w;
         }
     }
 

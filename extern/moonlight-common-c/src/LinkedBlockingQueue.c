@@ -121,8 +121,11 @@ int LbqOfferQueueItem(PLINKED_BLOCKING_QUEUE queueHead, void* data, PLINKED_BLOC
     atomic_fetch_add_explicit(&queueHead->currentSize, 1, memory_order_release);
     queueHead->lifetimeSize++;
 
+    bool shouldSignal = queueHead->waitingCount > 0;
     PltUnlockMutex(&queueHead->mutex);
-    PltSignalConditionVariable(&queueHead->cond);
+    if (shouldSignal) {
+        PltSignalConditionVariable(&queueHead->cond);
+    }
 
     return LBQ_SUCCESS;
 }
@@ -201,7 +204,9 @@ int LbqWaitForQueueElement(PLINKED_BLOCKING_QUEUE queueHead, void** data) {
 
     // Wait for a waking condition: either data available or rundown
     while (queueHead->head == NULL && !queueHead->draining && !queueHead->shutdown && !queueHead->pendingUserWake) {
+        queueHead->waitingCount++;
         PltWaitForConditionVariable(&queueHead->cond, &queueHead->mutex);
+        queueHead->waitingCount--;
     }
 
     // If we're shutting down, abort immediately, even if there's data available

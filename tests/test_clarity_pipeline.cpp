@@ -368,8 +368,10 @@ void testColorMatricesAndRanges() {
             const auto plan = dk_clarity::selectPipelinePlan(cfg);
             const auto u = dk_clarity::buildClarityUniforms(cfg, plan);
 
-            // Check luma range scale
+            // Check luma range scale and reciprocal
             CHECK_NEAR(u.deband_ctrl[2], full ? 1.0f : (255.0f / 219.0f),
+                       1e-5f);
+            CHECK_NEAR(u.deband_ctrl[3], full ? 1.0f : (219.0f / 255.0f),
                        1e-5f);
 
             // Check reference black -> (0, 0, 0)

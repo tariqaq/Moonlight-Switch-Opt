@@ -4,6 +4,7 @@
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -432,6 +433,37 @@ static int testDecodeUnitSlabReinitAndMpmcStress() {
     return 0;
 }
 
+static int testCacheLineLayoutAndOwnershipBounds() {
+    // Verify producer, consumer, and wake/shutdown fields sit on distinct cache lines
+    size_t offHead = offsetof(VIDEO_PACKET_RING, head);
+    size_t offCachedTail = offsetof(VIDEO_PACKET_RING, cachedTail);
+    size_t offTail = offsetof(VIDEO_PACKET_RING, tail);
+    size_t offCachedHead = offsetof(VIDEO_PACKET_RING, cachedHead);
+    size_t offShutdown = offsetof(VIDEO_PACKET_RING, shutdown);
+
+    CHECK((offHead % VIDEO_CACHE_LINE_SIZE) == 0);
+    CHECK((offTail % VIDEO_CACHE_LINE_SIZE) == 0);
+    CHECK((offShutdown % VIDEO_CACHE_LINE_SIZE) == 0);
+    CHECK((offTail - offHead) >= VIDEO_CACHE_LINE_SIZE);
+    CHECK((offShutdown - offTail) >= VIDEO_CACHE_LINE_SIZE);
+    // cachedTail shares producer line with head; cachedHead shares consumer line with tail
+    CHECK((offCachedTail / VIDEO_CACHE_LINE_SIZE) == (offHead / VIDEO_CACHE_LINE_SIZE));
+    CHECK((offCachedHead / VIDEO_CACHE_LINE_SIZE) == (offTail / VIDEO_CACHE_LINE_SIZE));
+
+    // Verify videoSlabPoolOwns rejects misaligned interior pointers
+    VIDEO_SLAB_POOL pool;
+    CHECK(videoSlabPoolInit(&pool, 4, 128));
+    void* slot = videoSlabPoolAlloc(&pool, 128);
+    CHECK(slot != nullptr);
+    CHECK(videoSlabPoolOwns(&pool, slot));
+    CHECK(!videoSlabPoolOwns(&pool, static_cast<uint8_t*>(slot) + 1));
+    CHECK(!videoSlabPoolOwns(&pool, static_cast<uint8_t*>(slot) + VIDEO_CACHE_LINE_SIZE));
+    videoSlabPoolFree(&pool, slot);
+    CHECK(videoSlabPoolInUse(&pool) == 0);
+    videoSlabPoolDestroy(&pool);
+    return 0;
+}
+
 int main() {
     if (testRingBasicAndInvalidInit() != 0) return 1;
     if (testRingWrapAround() != 0) return 1;
@@ -439,6 +471,7 @@ int main() {
     if (testRingMultiThreadedSpscAndWakeup() != 0) return 1;
     if (testSlabPoolExhaustionFallbackRecycle() != 0) return 1;
     if (testDecodeUnitSlabReinitAndMpmcStress() != 0) return 1;
+    if (testCacheLineLayoutAndOwnershipBounds() != 0) return 1;
 
     std::printf("ALL test_video_ring_pool TESTS PASSED\n");
     return 0;

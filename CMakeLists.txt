@@ -47,6 +47,8 @@ add_compile_options(
     $<$<COMPILE_LANGUAGE:C,CXX>:-march=armv8-a+crc+crypto>
     $<$<COMPILE_LANGUAGE:C,CXX>:-mtune=cortex-a57>
     $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-O3>
+    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-fno-math-errno>
+    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-fno-trapping-math>
 )
 
 if (ENABLE_LTO)

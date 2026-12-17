@@ -215,6 +215,10 @@ void FFmpegVideoDecoder::cleanup() {
 
     av_packet_free(&m_packet);
 
+    if (m_staging_frame) {
+        AVFrameHolder::instance().recycleWriteFrame(m_staging_frame);
+    }
+
     if (hw_device_ctx) {
         av_buffer_unref(&hw_device_ctx);
     }
@@ -298,11 +302,11 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             return DR_NEED_IDR;
         memset(m_ffmpeg_buffer + length, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
-        m_video_decode_stats_progress.current_reassembly_time += LiGetMillis() - (decode_unit->receiveTimeUs / 1000);
-        m_frames_in++;
-
         // Microseconds: hardware decode usually takes well under 1 ms.
         const uint64_t before_decode = LiGetMicroseconds();
+        m_video_decode_stats_progress.current_reassembly_time +=
+            (before_decode / 1000) - (decode_unit->receiveTimeUs / 1000);
+        m_frames_in++;
 
         m_packet->pts = int64_t(decode_unit->presentationTimeUs) * 1000;
         const int decoded_frames = decode(m_ffmpeg_buffer, length);
@@ -315,7 +319,8 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
 
             m_frames_out += decoded_frames;
 
-            const uint64_t decodeTime = LiGetMicroseconds() - before_decode;
+            const uint64_t after_decode = LiGetMicroseconds();
+            const uint64_t decodeTime = after_decode - before_decode;
             m_video_decode_stats_progress.current_decode_time += decodeTime;
 
             // Also count the frame-to-frame delay if the decoder is delaying
@@ -329,7 +334,7 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             m_video_decode_stats_progress.current_decoded_frames += decoded_frames;
 
             // Publish the stats on a wall-clock window.
-            const uint64_t statsNow = LiGetMillis();
+            const uint64_t statsNow = after_decode / 1000;
             if (m_stats_window_start == 0) {
                 m_stats_window_start = statsNow;
             }
@@ -359,7 +364,7 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
                 m_video_decode_stats_progress.network_dropped_frames =
                     m_video_decode_stats_cache.network_dropped_frames;
 
-                uint64_t now = LiGetMillis();
+                const uint64_t now = statsNow;
                 m_video_decode_stats_cache.current_host_fps =
                     (float)m_video_decode_stats_cache.total_frames /
                     ((float)(now - m_video_decode_stats_cache.measurement_start_timestamp) /
@@ -466,29 +471,35 @@ int FFmpegVideoDecoder::drain_frames() {
             continue;
         }
 
-        AVFrameHolder::instance().pushTransferred(frame);
+        m_staging_frame = AVFrameHolder::instance().pushTransferredAndAcquire(frame);
         decoded_frames++;
     }
 }
 
 int FFmpegVideoDecoder::get_frame(bool native_frame, AVFrame** frame) {
     *frame = nullptr;
-    AVFrame* resultFrame = AVFrameHolder::instance().acquireWriteFrame();
-    if (!resultFrame) {
-        brls::Logger::error("FFmpeg: Couldn't acquire frame from holder");
-        return AVERROR(EAGAIN);
+    if (!m_staging_frame) {
+        m_staging_frame = AVFrameHolder::instance().acquireWriteFrame();
+        if (!m_staging_frame) {
+            brls::Logger::error("FFmpeg: Couldn't acquire frame from holder");
+            return AVERROR(EAGAIN);
+        }
     }
 
-    int err = avcodec_receive_frame(m_decoder_context, resultFrame);
+    int err = avcodec_receive_frame(m_decoder_context, m_staging_frame);
     if (err < 0) {
         if (err != AVERROR(EAGAIN)) {
             char a[AV_ERROR_MAX_STRING_SIZE] = {0};
             brls::Logger::error("FFmpeg: Error receiving frame with error {}",
                                 av_make_error_string(a, AV_ERROR_MAX_STRING_SIZE, err));
         }
-        AVFrameHolder::instance().recycleWriteFrame(resultFrame);
+        // Retain m_staging_frame for the next receive call to avoid redundant
+        // mutex lock/unlock pairs on every EAGAIN termination.
         return err;
     }
+
+    AVFrame* resultFrame = m_staging_frame;
+    m_staging_frame = nullptr;
 
     if (native_frame) {
         *frame = resultFrame;

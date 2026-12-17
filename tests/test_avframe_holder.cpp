@@ -281,12 +281,41 @@ static void testConcurrentProducerConsumerUltraLowLatency() {
     assert(g_activeRefs.load() == 0);
 }
 
+static void testPushTransferredAndAcquireAndArrivalLookup() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+
+    AVFrame* staging = q.acquireWriteFrame();
+    assert(staging != nullptr);
+    const auto now = std::chrono::steady_clock::now();
+
+    for (int64_t pts = 1; pts <= 10; ++pts) {
+        q.recordArrival(pts, now - std::chrono::milliseconds(5));
+        markDecoded(staging, pts);
+        staging = q.pushTransferredAndAcquire(staging);
+        assert(staging != nullptr);
+        assert(!staging->hasRef);
+        assert(q.size() == 1);
+
+        bool consumed = false;
+        AVFrame* out = q.pop(&consumed);
+        assert(out != nullptr && consumed && out->pts == pts);
+    }
+
+    q.recycleWriteFrame(staging);
+    assert(staging == nullptr);
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
 int main() {
     testUltraLowLatencyBurstAndImmediatePresent();
     testUltraLowLatencyNonTransferPush();
     testSmoothBufferedMode();
     testLiveModeSwitch();
     testConcurrentProducerConsumerUltraLowLatency();
+    testPushTransferredAndAcquireAndArrivalLookup();
     std::printf("test_avframe_holder: all tests passed\n");
     return 0;
 }

@@ -49,23 +49,23 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     float maxCh = max(rgb.r, max(rgb.g, rgb.b));
     float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
-    rgb += ((strength / 255.0) * noise - (strength / 510.0)) * blackGuard;
+    rgb += (strength * (1.0 / 255.0)) * (noise - 0.5) * blackGuard;
     return rgb;
 }
 
-vec4 FsrRcasLoadF(ivec2 p)
+vec4 FsrRcasLoadF(ivec2 p, ivec2 maxCoord)
 {
-    ivec2 size = textureSize(inputTexture, 0);
-    return texelFetch(inputTexture, clamp(p, ivec2(0), size - ivec2(1)), 0);
+    return texelFetch(inputTexture, clamp(p, ivec2(0), maxCoord), 0);
 }
 
 void FsrRcasF(out float pixR, out float pixG, out float pixB, ivec2 sp, uvec4 con)
 {
-    vec3 b = FsrRcasLoadF(sp + ivec2(0, -1)).rgb;
-    vec3 d = FsrRcasLoadF(sp + ivec2(-1, 0)).rgb;
-    vec3 e = FsrRcasLoadF(sp).rgb;
-    vec3 f = FsrRcasLoadF(sp + ivec2(1, 0)).rgb;
-    vec3 h = FsrRcasLoadF(sp + ivec2(0, 1)).rgb;
+    ivec2 maxCoord = textureSize(inputTexture, 0) - ivec2(1);
+    vec3 b = FsrRcasLoadF(sp + ivec2(0, -1), maxCoord).rgb;
+    vec3 d = FsrRcasLoadF(sp + ivec2(-1, 0), maxCoord).rgb;
+    vec3 e = FsrRcasLoadF(sp, maxCoord).rgb;
+    vec3 f = FsrRcasLoadF(sp + ivec2(1, 0), maxCoord).rgb;
+    vec3 h = FsrRcasLoadF(sp + ivec2(0, 1), maxCoord).rgb;
 
     float bR = b.r;
     float bG = b.g;

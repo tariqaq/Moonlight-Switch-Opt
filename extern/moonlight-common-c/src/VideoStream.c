@@ -234,6 +234,9 @@ static void VideoReceiveThreadProc(void* context) {
         useSelect = false;
     }
 
+    bool hasReceivedData = false;
+    bool hasReceivedFullFrame = false;
+
     waitingForVideoMs = 0;
     while (!PltIsThreadInterrupted(&receiveThread)) {
         if (buffer == NULL) {
@@ -272,16 +275,22 @@ static void VideoReceiveThreadProc(void* context) {
         // non-blocking MSG_DONTWAIT loop before blocking again.
         bool fatalError = false;
         int batchCount = 0;
+        int pushedInBatch = 0;
         for (;;) {
-            if (!atomic_exchange_explicit(&receivedDataFromPeer, true, memory_order_relaxed)) {
+            if (!hasReceivedData) {
+                hasReceivedData = true;
+                atomic_store_explicit(&receivedDataFromPeer, true, memory_order_relaxed);
                 Limelog("Received first video packet after %d ms\n", waitingForVideoMs);
 
                 firstDataTimeMs = PltGetMillis();
             }
 
 #ifndef LC_FUZZING
-            if (!atomic_load_explicit(&receivedFullFrame, memory_order_acquire)) {
-                if (PltGetMillis() - firstDataTimeMs >= FIRST_FRAME_TIMEOUT_SEC * 1000) {
+            if (!hasReceivedFullFrame) {
+                if (atomic_load_explicit(&receivedFullFrame, memory_order_acquire)) {
+                    hasReceivedFullFrame = true;
+                }
+                else if (PltGetMillis() - firstDataTimeMs >= FIRST_FRAME_TIMEOUT_SEC * 1000) {
                     Limelog("Terminating connection due to lack of a successful video frame\n");
                     ListenerCallbacks.connectionTerminated(ML_ERROR_NO_VIDEO_FRAME);
                     fatalError = true;
@@ -294,7 +303,12 @@ static void VideoReceiveThreadProc(void* context) {
                 if (videoPacketRingPush(&videoPacketRing, buffer, err)) {
                     // Ownership transferred to VideoProc via the SPSC ring
                     buffer = NULL;
-                    wakeVideoProcIfWaiting();
+                    pushedInBatch++;
+                    if (pushedInBatch == 1) {
+                        // Wake VideoProc immediately on the first packet of a burst
+                        // for minimum latency while Core 1 drains the remaining datagrams.
+                        wakeVideoProcIfWaiting();
+                    }
                 }
                 else {
                     // Ring is full (or shutting down): wake consumer and reuse buffer
@@ -328,6 +342,12 @@ static void VideoReceiveThreadProc(void* context) {
                 // Socket buffer drained
                 break;
             }
+        }
+
+        // If additional packets were pushed after the initial burst wake,
+        // perform one final Dekker check in case VideoProc went to sleep mid-burst.
+        if (pushedInBatch > 1) {
+            wakeVideoProcIfWaiting();
         }
 
         if (fatalError) {

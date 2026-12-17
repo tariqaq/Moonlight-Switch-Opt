@@ -25,6 +25,7 @@ typedef struct _LINKED_BLOCKING_QUEUE {
     int sizeBound;
     atomic_int currentSize; // Read lock-free by LbqGetItemCount()
     int lifetimeSize;
+    int waitingCount;
     bool shutdown;
     bool draining;
     bool pendingUserWake;

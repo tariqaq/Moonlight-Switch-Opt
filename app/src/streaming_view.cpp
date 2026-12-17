@@ -375,7 +375,9 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
         nvgTextBox(vg, 20, 30, width, statsText.c_str(), nullptr);
     }
 
-    Box::draw(vg, x, y, width, height, style, ctx);
+    if (!loader->isHidden() || keyboard != nullptr) {
+        Box::draw(vg, x, y, width, height, style, ctx);
+    }
 }
 
 static std::string videoFormatName(int format) {
