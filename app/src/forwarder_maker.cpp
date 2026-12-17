@@ -82,7 +82,7 @@ std::string buildForwarderArgs(const Host& host, const App& app) {
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO
-#include "../../extern/borealis/library/lib/extern/glfw/deps/stb_image_write.h"
+#include "stb_image_write.h"
 #pragma GCC diagnostic pop
 
 namespace {

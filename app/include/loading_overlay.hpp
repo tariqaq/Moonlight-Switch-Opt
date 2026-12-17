@@ -15,8 +15,10 @@ class LoadingOverlay : brls::Box {
 
     void layout();
     void setHidden(bool hide);
+    bool isHidden() const { return hidden; }
 
   private:
     Box* holder = nullptr;
+    bool hidden = false;
     BRLS_BIND(brls::ProgressSpinner, progress, "progress");
 };
