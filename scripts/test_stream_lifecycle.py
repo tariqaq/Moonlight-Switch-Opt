@@ -179,10 +179,12 @@ CONTROLLERS = r"""
 #include <optional>
 #include <thread>
 constexpr int GAMEPADS_MAX=5,LI_CTYPE_UNKNOWN=0;
+constexpr uint8_t LI_MOTION_TYPE_ACCEL=1,LI_MOTION_TYPE_GYRO=2;
 constexpr uint32_t SUPPORTED_BUTTONS=0x7FF;
 constexpr uint16_t CONTROLLER_CAPABILITIES=7;
 static unsigned connectedMask=1;
 static int arrivals=0,states=0,removals=0,failArrival=0;
+static bool motionSensorsEnabled=false;
 namespace brls {
 struct Point {float x=0,y=0;};
 struct PanGestureStatus {};
@@ -204,15 +206,28 @@ struct Input {
         motors[pad] = {low, high, left, right};
         ++rumbleCalls;
     }
+    void setMotionSensorsEnabled(bool enabled){motionSensorsEnabled=enabled;}
 };
+using SwitchInputManager = Input;
 struct Platform {Input input;Input* getInputManager(){return &input;}};
-struct Application {static Platform* getPlatform(){static Platform p;return &p;}};
+struct Application {
+    static Platform* getPlatform(){static Platform p;return &p;}
+    static void setSwapHalfJoyconStickToDpad(bool){}
+};
 }
 using namespace brls;
 template<class T> class Singleton {};
+struct KeyComboOptions {
+    int holdTime = 0;
+    std::vector<brls::ControllerButton> buttons;
+};
 struct Settings {
     static Settings& instance() { static Settings settings; return settings; }
     float get_rumble_force() const { return 1.0f; }
+    bool swap_joycon_stick_to_dpad() const { return false; }
+    const KeyComboOptions& overlay_options() const { static KeyComboOptions o; return o; }
+    const KeyComboOptions& mouse_input_options() const { static KeyComboOptions o; return o; }
+    const KeyComboOptions& disconnect_options() const { static KeyComboOptions o; return o; }
 };
 template<class... T> int LiSendControllerArrivalEvent(int,short,T...){
     ++arrivals;return failArrival ? --failArrival,-1 : 0;
@@ -228,7 +243,10 @@ static bool sent(int a,int s,int r){
 
 CONTROLLER_SCENARIOS = r"""
 MoonlightInputManager::MoonlightInputManager(){}
-GamepadState MoonlightInputManager::getControllerState(int,bool){return {};}
+GamepadState MoonlightInputManager::getControllerState(
+    int, bool, const uint32_t[3], bool, std::chrono::steady_clock::time_point) {
+    return {};
+}
 
 static void checkRumble(MoonlightInputManager& input) {
     auto& device = *Application::getPlatform()->getInputManager();
@@ -261,13 +279,20 @@ static void checkRumble(MoonlightInputManager& input) {
 int main(){
     MoonlightInputManager input;
     checkRumble(input);
-    // A new stream frees every pad, then announces player 1 and sends its state.
-    input.handleControllers(false);assert(sent(1,GAMEPADS_MAX+1,GAMEPADS_MAX));
+    // A new stream announces player 1 and sends its state without unplugging
+    // existing virtual pads (activeGamepadMask=0 would break rejoin).
+    input.heldWhileDisabled[0] = ~0U;
+    input.handleControllers(false);assert(sent(1,1,0));
+    assert(input.heldWhileDisabled[0] == 0);
     input.handleControllers(false);assert(sent(0,0,0));
-    input.resetControllerState();input.handleControllers(false);
-    assert(sent(1,GAMEPADS_MAX+1,GAMEPADS_MAX)); // neutral buttons, new stream
+    input.setMotionEventState(0, LI_MOTION_TYPE_GYRO, 60);
+    assert(motionSensorsEnabled);
+    input.resetControllerState();
+    assert(!motionSensorsEnabled);
+    input.handleControllers(false);
+    assert(sent(1,1,0)); // re-announced without unplugging, neutral state sent
     input.resetControllerState();failArrival=1;input.handleControllers(false);
-    assert(sent(1,GAMEPADS_MAX,GAMEPADS_MAX));
+    assert(sent(1,0,0));
     input.handleControllers(false);assert(sent(1,0,0)); // retried
     connectedMask=0b011;input.handleControllers(false);assert(sent(1,0,0));
     // Player 2 leaves and player 3 arrives: only player 2 is removed.
@@ -321,6 +346,11 @@ FFMPEG = r"""
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#ifdef _WIN32
+namespace std {
+inline void* aligned_alloc(std::size_t, std::size_t size) { return std::malloc(size); }
+}
+#endif
 constexpr int DR_OK=0,DR_NEED_IDR=-1,AV_INPUT_BUFFER_PADDING_SIZE=64;
 struct AVFrame {};struct AVPacket {int64_t pts;};struct AVBufferRef {};struct AVCodec {};
 struct AVCodecContext {};
@@ -417,7 +447,8 @@ def main():
     controllers += "\n#undef private\n"
     controllers += method(input_source, "void MoonlightInputManager::handleControllers(")
     controllers += method(input_source, "short MoonlightInputManager::connectedControllers(")
-    for signature in ("handleRumble(", "handleRumbleTriggers(", "setRumbleEnabled("):
+    for signature in ("handleRumble(", "handleRumbleTriggers(", "setRumbleEnabled(",
+                      "setMotionEventState(", "resetControllerState("):
         controllers += method(input_source, "void MoonlightInputManager::" + signature)
     controllers += CONTROLLER_SCENARIOS
     library = (ROOT / "extern/moonlight-common-c/src/Connection.c").read_text()

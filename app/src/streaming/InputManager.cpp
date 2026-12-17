@@ -77,15 +77,21 @@ MoonlightInputManager::MoonlightInputManager() {
         ->getControllerSensorStateChanged()
         ->subscribe([this](brls::SensorEvent event) {
             if (!inputEnabled) return;
+            if (event.controllerIndex < 0 || event.controllerIndex >= GAMEPADS_MAX)
+                return;
 
             switch (event.type) {
                 case brls::SensorEventType::ACCEL:
+                    if (motionStates[event.controllerIndex].accelRateHz.load(std::memory_order_relaxed) == 0)
+                        return;
                     LiSendControllerMotionEvent((uint8_t)event.controllerIndex,
                                                 LI_MOTION_TYPE_ACCEL,
                                                 event.data[0], event.data[1],
                                                 event.data[2]);
                     break;
                 case brls::SensorEventType::GYRO:
+                    if (motionStates[event.controllerIndex].gyroRateHz.load(std::memory_order_relaxed) == 0)
+                        return;
                     // Convert rad/s to deg/s
                     LiSendControllerMotionEvent((uint8_t)event.controllerIndex,
                                                 LI_MOTION_TYPE_GYRO,
@@ -275,6 +281,51 @@ void MoonlightInputManager::handleRumbleTriggers(uint16_t controllerNumber,
     brls::Application::getPlatform()->getInputManager()->sendRumble(
         controllerNumber, rumble.lowFreqMotor, rumble.highFreqMotor,
         rumble.leftTriggerMotor, rumble.rightTriggerMotor);
+}
+
+void MoonlightInputManager::setMotionEventState(uint16_t controllerNumber,
+                                                uint8_t motionType,
+                                                uint16_t reportRateHz) {
+    if (controllerNumber >= GAMEPADS_MAX)
+        return;
+
+    if (motionType == LI_MOTION_TYPE_ACCEL) {
+        motionStates[controllerNumber].accelRateHz.store(reportRateHz, std::memory_order_relaxed);
+    } else if (motionType == LI_MOTION_TYPE_GYRO) {
+        motionStates[controllerNumber].gyroRateHz.store(reportRateHz, std::memory_order_relaxed);
+    } else {
+        return;
+    }
+
+    bool anyMotionEnabled = false;
+    for (int i = 0; i < GAMEPADS_MAX; i++) {
+        if (motionStates[i].accelRateHz.load(std::memory_order_relaxed) != 0 ||
+            motionStates[i].gyroRateHz.load(std::memory_order_relaxed) != 0) {
+            anyMotionEnabled = true;
+            break;
+        }
+    }
+
+    if (auto* platform = brls::Application::getPlatform()) {
+        if (auto* inputManager = platform->getInputManager()) {
+            static_cast<brls::SwitchInputManager*>(inputManager)
+                ->setMotionSensorsEnabled(anyMotionEnabled);
+        }
+    }
+}
+
+void MoonlightInputManager::resetControllerState() {
+    resetControllers.store(true, std::memory_order_release);
+    for (int i = 0; i < GAMEPADS_MAX; i++) {
+        motionStates[i].accelRateHz.store(0, std::memory_order_relaxed);
+        motionStates[i].gyroRateHz.store(0, std::memory_order_relaxed);
+    }
+    if (auto* platform = brls::Application::getPlatform()) {
+        if (auto* inputManager = platform->getInputManager()) {
+            static_cast<brls::SwitchInputManager*>(inputManager)
+                ->setMotionSensorsEnabled(false);
+        }
+    }
 }
 
 void MoonlightInputManager::setRumbleEnabled(bool enabled) {
@@ -567,11 +618,18 @@ void MoonlightInputManager::handleControllers(bool specialKey) {
     const short mask = connected | 0x1;
 
     if (newStream) {
-        // Free any pad an earlier session left on the host, then announce
-        // every player again with its type and capabilities.
-        for (int i = 0; i < GAMEPADS_MAX; i++)
-            LiSendMultiControllerEvent(i, 0, 0, 0, 0, 0, 0, 0, 0);
+        // Do NOT send activeGamepadMask=0 on reconnect: that unplugs the host's
+        // virtual controller in Sunshine/ViGEmBus so a running game loses its
+        // pad handle when rejoining without terminating. Reset local tracking
+        // and directly re-announce connected pads instead.
         announcedControllers = 0;
+        inputDropped = false;
+        for (int i = 0; i < GAMEPADS_MAX; i++) {
+            lastGamepadStates[i] = {};
+            heldWhileDisabled[i] = 0;
+            for (auto& hold : comboHolds[i])
+                hold = {};
+        }
     }
 
     for (int i = 0; i < GAMEPADS_MAX; i++) {

@@ -72,6 +72,7 @@ class SwitchInputManager : public InputManager
     void drawCursor(NVGcontext* vg) override;
 
     void clearVibration(int controller);
+    void setMotionSensorsEnabled(bool enabled);
     void setHalfJoyConMapping(HalfJoyConSide side, const HalfJoyConMapping& mapping);
     void setHalfJoyConMappingEnabled(bool enabled);
     bool isHalfJoyConMappingActive(int controller) const;
@@ -180,6 +181,8 @@ class SwitchInputManager : public InputManager
     };
     // Six-axis sensors per source, indexed like the players' sources.
     std::array<Motion, GAMEPADS_MAX + 1> motions = { };
+    std::atomic<bool> motionSensorsEnabled       = false;
+    bool motionSensorsActive                     = false;
 
     std::vector<bool> m_hid_keyboard_state;
     std::unordered_map<int, BrlsKeyboardScancode> m_hid_brls_map;

@@ -1311,8 +1311,14 @@ static void controlReceiveThreadFunc(void* context) {
         // the RTO timer or a ping.
         if (err == 0) {
             if (ENET_TIME_LESS(peer->nextTimeout, client->serviceTime)) {
-                // This can happen when we have no unacked reliable messages
+                // This can happen when we have no unacked reliable messages.
+                // On Switch, avoid waking bsd:u 100x/sec when idle (poll() still
+                // wakes immediately on incoming packets, and pingInterval clamps below).
+#ifdef __SWITCH__
+                waitTimeMs = (peer->nextTimeout == 0) ? 50 : 10;
+#else
                 waitTimeMs = 10;
+#endif
             }
             else {
                 // We add 1 ms just to ensure we're unlikely to undershoot the sleep() and have to

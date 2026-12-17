@@ -71,11 +71,12 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
   public:
     MoonlightInputManager();
     void dropInput();
-    void resetControllerState() { resetControllers = true; }
+    void resetControllerState();
     void handleInput(bool ignoreTouch = false);
     void sendMouseScroll(brls::Point scroll);
     void handleRumble(unsigned short controller, unsigned short lowFreqMotor, unsigned short highFreqMotor);
     void handleRumbleTriggers(unsigned short controller, unsigned short lowFreqMotor, unsigned short highFreqMotor);
+    void setMotionEventState(uint16_t controllerNumber, uint8_t motionType, uint16_t reportRateHz);
     void updateTouchScreenPanDelta(brls::PanGestureStatus panStatus);
     void reloadButtonMappingLayout();
     void setInputEnabled(bool enabled);
@@ -90,8 +91,14 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
         Vertical,
     };
 
+    struct MotionState {
+        std::atomic<uint16_t> accelRateHz{0};
+        std::atomic<uint16_t> gyroRateHz{0};
+    };
+
     std::mutex rumbleMutex;
     RumbleValues rumbleCache[GAMEPADS_MAX];
+    MotionState motionStates[GAMEPADS_MAX];
     bool rumbleEnabled = true;
     GamepadState lastGamepadStates[GAMEPADS_MAX];
     ComboHold comboHolds[GAMEPADS_MAX][3];

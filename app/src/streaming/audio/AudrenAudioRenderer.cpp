@@ -59,6 +59,7 @@ int AudrenAudioRenderer::init(int audio_configuration,
     m_buffer_size = m_frame_samples * m_channel_count * sizeof(s16);
     m_dropped_packets = 0;
     m_fade_frames = 0;
+    m_unflushed_packets = 0;
     m_fade.assign(static_cast<size_t>(FADE_FRAMES) * m_channel_count, 0);
 
     brls::Logger::info("Audren: Init with channels: {}, sample rate: {}, frame: {} samples",
@@ -209,12 +210,13 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
         return;
 
     // Avoid an extra audren IPC round-trip per 5 ms packet in steady state:
-    // the trailing audrvUpdate() from the previous packet already refreshed
-    // wavebuf states. Only refresh early if we appear full or over-queued.
+    // the previous audrvUpdate() already refreshed wavebuf states. Only
+    // refresh early if we appear full or over-queued.
     bool overQueued = queued_ms() > MAX_QUEUED_MS;
     ssize_t index = overQueued ? -1 : free_wavebuf_index();
     if (overQueued || index < 0) {
         audrvUpdate(&m_driver);
+        m_unflushed_packets = 0;
         overQueued = queued_ms() > MAX_QUEUED_MS;
         index = overQueued ? -1 : free_wavebuf_index();
     }
@@ -231,7 +233,8 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
         return;
     }
 
-    if (m_fade_frames > 0) {
+    const bool recoveredFromDrop = m_fade_frames > 0;
+    if (recoveredFromDrop) {
         crossfadeAudio(m_fade.data(), m_decoded_buffer,
                        std::min(decoded, m_fade_frames), m_channel_count);
         m_fade_frames = 0;
@@ -249,9 +252,18 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
     wavebuf->end_sample_offset = wavebuf->start_sample_offset + decoded;
 
     audrvVoiceAddWaveBuf(&m_driver, 0, wavebuf);
-    if (!audrvVoiceIsPlaying(&m_driver, 0))
+    const bool restarted = !audrvVoiceIsPlaying(&m_driver, 0);
+    if (restarted)
         audrvVoiceStart(&m_driver, 0);
-    audrvUpdate(&m_driver);
+
+    // Batch 2x 5 ms packets per audrvUpdate() IPC once >= 10 ms is queued in
+    // audren, cutting Core 3 audren:u IPCs from ~200/s to ~100/s while still
+    // flushing immediately on startup, low queue depth, or drop recovery.
+    m_unflushed_packets++;
+    if (restarted || recoveredFromDrop || m_unflushed_packets >= 2 || queued_ms() < 10) {
+        audrvUpdate(&m_driver);
+        m_unflushed_packets = 0;
+    }
 }
 
 int AudrenAudioRenderer::capabilities() {

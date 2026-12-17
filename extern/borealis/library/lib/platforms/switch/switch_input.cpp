@@ -551,7 +551,16 @@ void SwitchInputManager::runloopStart()
     upToDateMouseState();
     handleMouse();
     handleKeyboard();
-    handleControllerSensors();
+    if (this->motionSensorsEnabled.load(std::memory_order_relaxed))
+    {
+        handleControllerSensors();
+    }
+    else if (this->motionSensorsActive)
+    {
+        for (auto& motion : motions)
+            stopMotion(motion);
+        this->motionSensorsActive = false;
+    }
 }
 
 void SwitchInputManager::upToDateMouseState()
@@ -624,6 +633,11 @@ void SwitchInputManager::handleKeyboard()
     }
 }
 
+void SwitchInputManager::setMotionSensorsEnabled(bool enabled)
+{
+    this->motionSensorsEnabled.store(enabled, std::memory_order_relaxed);
+}
+
 void SwitchInputManager::stopMotion(Motion& motion)
 {
     for (int i = 0; i < motion.count; i++)
@@ -664,6 +678,7 @@ bool SwitchInputManager::readMotion(int source, HidSixAxisSensorState* state)
 
 void SwitchInputManager::handleControllerSensors()
 {
+    this->motionSensorsActive = true;
     ensurePadsUpdated();
     for (int source = 0; source < (int)motions.size(); source++)
         if (std::find(players.begin(), players.end(), source) == players.end())
@@ -1084,7 +1099,7 @@ void SwitchInputManager::system_button_thread_fn(std::stop_token token)
 #else
         const int eventCount = 2;
 #endif
-        const Result rc = waitObjects(&idx, events, eventCount, std::chrono::nanoseconds(50ms).count());
+        const Result rc = waitObjects(&idx, events, eventCount, std::chrono::nanoseconds(250ms).count());
         if (rc == KERNELRESULT(TimedOut))
             continue;
         if (R_FAILED(rc))
