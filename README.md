@@ -2,7 +2,7 @@
 
 **Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream) by **Mystic99K**.
 
-## Key Optimizations (`v1.0.7-switch1`)
+## Key Optimizations (`v1.0.8-switch1`)
 
 - **3-Core Horizon OS Threading & Zero-Malloc Network Pipeline**
   - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
@@ -23,7 +23,8 @@
   - 1-pass Deko3D Clarity pipeline (`textureGather` edge-aligned chroma + IGN debanding) and 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space `textureGather` EASU + RCAS).
   - Static one-time UBO uploads, NanoVG/Box fast-path during active streaming, and `-fno-math-errno -fno-trapping-math` Release builds.
 - **Input & Controller Reliability**
-  - Fixed rejoin dead-controls bug: exiting Moonlight without terminating the host game and rejoining no longer sends `activeGamepadMask = 0` (keeping Sunshine/ViGEmBus virtual DS4/X360 controllers alive).
+  - Advertises Xbox controller identity (`LI_CTYPE_XBOX` with rumble/trigger-rumble capabilities) so Sunshine's Automatic mode creates an Xbox virtual controller and games display Xbox button prompts.
+  - Fixed rejoin dead-controls bug: exiting Moonlight without terminating the host game and rejoining no longer sends `activeGamepadMask = 0` (keeping Sunshine/ViGEmBus virtual controllers alive).
   - Zero-allocation touch tracking (`std::array`) and hoisted per-frame controller/combo polling.
 
 ## Installing (Nintendo Switch 1)

@@ -23,7 +23,7 @@ constexpr uint32_t SUPPORTED_BUTTONS =
     RIGHT_FLAG | LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG |
     RS_CLK_FLAG | SPECIAL_FLAG;
 constexpr uint16_t CONTROLLER_CAPABILITIES =
-    LI_CCAP_RUMBLE | LI_CCAP_TRIGGER_RUMBLE | LI_CCAP_ACCEL | LI_CCAP_GYRO;
+    LI_CCAP_RUMBLE | LI_CCAP_TRIGGER_RUMBLE;
 
 float applyStickScrollDeadzone(float axis, float configuredDeadzone) {
     float deadzone = std::fmax(STICK_SCROLL_DEADZONE, configuredDeadzone);
@@ -638,7 +638,7 @@ void MoonlightInputManager::handleControllers(bool specialKey) {
         const bool announced = announcedControllers & bit;
 
         if (present && !announced) {
-            if (LiSendControllerArrivalEvent(i, mask, LI_CTYPE_UNKNOWN,
+            if (LiSendControllerArrivalEvent(i, mask, LI_CTYPE_XBOX,
                                              SUPPORTED_BUTTONS,
                                              CONTROLLER_CAPABILITIES) == 0) {
                 announcedControllers |= bit;

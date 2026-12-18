@@ -178,7 +178,7 @@ CONTROLLERS = r"""
 #include <mutex>
 #include <optional>
 #include <thread>
-constexpr int GAMEPADS_MAX=5,LI_CTYPE_UNKNOWN=0;
+constexpr int GAMEPADS_MAX=5,LI_CTYPE_UNKNOWN=0,LI_CTYPE_XBOX=1;
 constexpr uint8_t LI_MOTION_TYPE_ACCEL=1,LI_MOTION_TYPE_GYRO=2;
 constexpr uint32_t SUPPORTED_BUTTONS=0x7FF;
 constexpr uint16_t CONTROLLER_CAPABILITIES=7;
