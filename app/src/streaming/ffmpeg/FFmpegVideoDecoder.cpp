@@ -76,11 +76,10 @@ int FFmpegVideoDecoder::configure_decoder_context() {
     m_decoder_context->width = m_video_width;
     m_decoder_context->height = m_video_height;
 
-    // Hint full stock NVDEC DFS clock to switch-ffmpeg's av_nvtegra_dfs_init
-    // (nvhost_ioctl clamps to Switch 1's standard stock max NVDEC frequency,
-    // preventing DFS from downclocking NVDEC at 720p60).
+    // Populate stream framerate and packet timebase so switch-ffmpeg's
+    // av_nvtegra_dfs_init / av_nvtegra_dfs_update clocks NVDEC accurately at stock clocks.
     const int effective_fps = m_stream_fps > 0 ? m_stream_fps : 60;
-    m_decoder_context->framerate = AVRational{std::max(effective_fps * 4, 240), 1};
+    m_decoder_context->framerate = AVRational{effective_fps, 1};
     m_decoder_context->pkt_timebase = AVRational{1, 1000000000};
 
     if (ffmpeg::decoder::configureDeko3DDecoderContext(m_decoder_context, m_hw_decode_active) < 0) {

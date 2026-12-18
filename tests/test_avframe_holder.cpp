@@ -348,18 +348,17 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(q.getJitTimeoutStat() == 0);
     assert(q.getAverageQueueWaitMs() >= 0.0);
 
-    // 2. No frame arrives -> times out cleanly (~6 ms) and returns stale bufferFrame.
+    // 2. No frame arrives -> times out cleanly (~5 ms) and returns stale bufferFrame.
     out = q.pop(&consumed);
     assert(out != nullptr && !consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 1);
     assert(q.getFakeFrameUsage() == 1);
     assert(q.getJitTimeoutStat() == 1);
 
-    // 3. Predictive Phase-Breaking Late-Latch: seed a fresh pop so
-    // lastLowLatencyPop is now, push a frame and let it age ~10.5 ms (meaning
-    // next 60 Hz frame is due in ~6.1 ms, inside the 7.5 ms wait window), then
-    // push a fresher frame 5.5 ms into pop() -> fresher frame supersedes the
-    // stale one and collapses qwait to <2 ms.
+    // 3. Hysteresis-guarded stale-frame catch: seed a fresh pop so
+    // lastLowLatencyPop is now, push a frame and let it age >=12 ms (12.5 ms),
+    // then push a fresher frame 1.5 ms into pop() (within the 2.5 ms window) ->
+    // fresher frame supersedes the stale one and collapses qwait to <2 ms.
     {
         AVFrame* seed = q.acquireWriteFrame();
         markDecoded(seed, 250);
@@ -372,7 +371,7 @@ static void testUltraLowLatencyJitMicroWait() {
         assert(q.pushTransferred(stale));
 
         const auto ageDeadline =
-            std::chrono::steady_clock::now() + std::chrono::microseconds(10500);
+            std::chrono::steady_clock::now() + std::chrono::microseconds(12500);
         while (std::chrono::steady_clock::now() < ageDeadline) {
             std::this_thread::yield();
         }
@@ -383,7 +382,7 @@ static void testUltraLowLatencyJitMicroWait() {
                 std::this_thread::yield();
             }
             const auto d =
-                std::chrono::steady_clock::now() + std::chrono::microseconds(5500);
+                std::chrono::steady_clock::now() + std::chrono::microseconds(1500);
             while (std::chrono::steady_clock::now() < d) {
                 std::this_thread::yield();
             }
