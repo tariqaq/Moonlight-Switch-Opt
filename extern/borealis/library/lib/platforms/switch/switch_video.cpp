@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+#include <algorithm>
 #include <borealis/core/application.hpp>
 #include <borealis/core/input.hpp>
 #include <borealis/platforms/switch/switch_video.hpp>
@@ -126,8 +127,9 @@ void SwitchVideoContext::createFramebufferResources()
         fbArray[i] = &this->framebuffers[i];
     }
 
-    // Create the swapchain using the framebuffers
-    this->swapchain = dk::SwapchainMaker { this->device, nwindowGetDefault(), fbArray }.create();
+    // Create the swapchain using swapchainBufferCount framebuffers (2 by default, 3 for Mailbox VSync Off)
+    this->swapchainBufferCount = std::clamp(this->desiredSwapchainBufferCount, 2u, FRAMEBUFFERS_COUNT);
+    this->swapchain            = dk::SwapchainMaker { this->device, nwindowGetDefault(), fbArray.data(), this->swapchainBufferCount }.create();
     this->swapchain.setSwapInterval(VideoContext::swapInterval);
 
     // Generate the main rendering cmdlist
@@ -243,6 +245,10 @@ void SwitchVideoContext::beginFrame()
     if (this->displayResolutionChangeEventReady && R_SUCCEEDED(eventWait(&this->defaultDisplayResolutionChangeEvent, 0)))
         this->resetFramebuffer();
 
+    // Recreate swapchain if buffer count changed (e.g. 2 <-> 3 for Mailbox VSync Off)
+    if (this->swapchain && this->swapchainBufferCount != this->desiredSwapchainBufferCount)
+        this->recreateSwapchain(this->desiredSwapchainBufferCount);
+
     // Acquire the next swapchain slot first so VSync wait overlaps with the
     // previous frame's GPU completion, then wait on the completion fence so
     // command buffers/descriptors are never overwritten while in flight.
@@ -301,10 +307,37 @@ bool SwitchVideoContext::getSkipNextClear() const
     return this->skipNextClear;
 }
 
+void SwitchVideoContext::recreateSwapchain(unsigned bufferCount)
+{
+    bufferCount = std::clamp(bufferCount, 2u, FRAMEBUFFERS_COUNT);
+    if (!this->swapchain || bufferCount == this->swapchainBufferCount)
+        return;
+
+    this->queue.waitIdle();
+    this->frameFencePending = false;
+    this->swapchain.destroy();
+
+    std::array<DkImage const*, FRAMEBUFFERS_COUNT> fbArray;
+    for (unsigned i = 0; i < FRAMEBUFFERS_COUNT; i++)
+        fbArray[i] = &this->framebuffers[i];
+
+    this->swapchain            = dk::SwapchainMaker { this->device, nwindowGetDefault(), fbArray.data(), bufferCount }.create();
+    this->swapchainBufferCount = bufferCount;
+    this->swapchain.setSwapInterval(VideoContext::swapInterval);
+}
+
+void SwitchVideoContext::setSwapchainBufferCount(unsigned count)
+{
+    this->desiredSwapchainBufferCount = std::clamp(count, 2u, FRAMEBUFFERS_COUNT);
+}
+
 void SwitchVideoContext::setSwapInterval(int interval)
 {
     VideoContext::swapInterval = interval;
-    swapchain.setSwapInterval(interval);
+    if (interval == 0 && this->desiredSwapchainBufferCount < 3)
+        this->desiredSwapchainBufferCount = 3;
+    if (this->swapchain)
+        this->swapchain.setSwapInterval(interval);
 }
 
 void SwitchVideoContext::destroyFramebufferResources()

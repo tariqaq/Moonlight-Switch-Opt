@@ -461,12 +461,12 @@ static void testUltraLowLatencyVsyncOffFrameDriven() {
     assert(q.getJitCatchStat() >= 1);
     assert(q.getVsyncSlipStat() == 0);
 
-    // 2. Empty queue times out cleanly after ~16 ms without spinning.
+    // 2. Empty queue times out cleanly after ~20 ms without spinning.
     const auto t0 = std::chrono::steady_clock::now();
     out = q.pop(&consumed);
     const auto elapsed = std::chrono::steady_clock::now() - t0;
     assert(out != nullptr && !consumed && out->pts == 200);
-    assert(elapsed >= std::chrono::milliseconds(10));
+    assert(elapsed >= std::chrono::milliseconds(14));
     assert(q.getJitTimeoutStat() >= 1);
     assert(q.getVsyncSlipStat() == 0);
 

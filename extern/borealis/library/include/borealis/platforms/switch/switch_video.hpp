@@ -31,7 +31,7 @@ typedef Event _LibNXEvent; // "Event" alone clashes with brls::Event
 namespace brls
 {
 
-static constexpr const unsigned FRAMEBUFFERS_COUNT = 2;
+static constexpr const unsigned FRAMEBUFFERS_COUNT = 3;
 
 // deko3d video context
 class SwitchVideoContext : public VideoContext
@@ -46,6 +46,7 @@ class SwitchVideoContext : public VideoContext
     void endFrame() override;
     void waitIdle() override;
     void setSwapInterval(int interval) override;
+    void setSwapchainBufferCount(unsigned count) override;
     double getScaleFactor() override;
     NVGcontext* getNVGContext() override;
 
@@ -83,9 +84,12 @@ class SwitchVideoContext : public VideoContext
     void createFramebufferResources();
 
     void destroyFramebufferResources();
+    void recreateSwapchain(unsigned bufferCount);
 
     float framebufferWidth, framebufferHeight;
     int imageSlot;
+    unsigned swapchainBufferCount        = 2;
+    unsigned desiredSwapchainBufferCount = 2;
 
     dk::UniqueDevice device;
     dk::UniqueQueue queue;

@@ -72,6 +72,8 @@ class VideoContext
 
     virtual void setSwapInterval(int interval) = 0;
 
+    virtual void setSwapchainBufferCount(unsigned count) { (void)count; }
+
     virtual int getCurrentMonitorIndex() { return 0; }
 
     static inline bool FULLSCREEN = false;

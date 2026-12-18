@@ -100,13 +100,14 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
 
     if (lowLatencyMode) {
         if (!vsyncEnabled) {
-            // VSync Off (frame-driven present): block up to 16 ms waiting for
-            // the next decoded frame so we present immediately upon decode
-            // completion with zero VSync queue wait and without busy-spinning.
+            // VSync Off (frame-driven present): block up to 20 ms waiting for
+            // the next decoded frame (50 Hz floor when static/paused while
+            // absorbing normal 60 FPS arrival jitter of 16.0-19.0 ms without
+            // spurious timeouts).
             if (queue.empty()) {
                 m_waitingForFrame = true;
                 m_frameReadyCv.wait_for(
-                    lock, std::chrono::milliseconds(16),
+                    lock, std::chrono::milliseconds(20),
                     [this] {
                         return !queue.empty() || !lowLatencyMode || vsyncEnabled;
                     });
