@@ -102,14 +102,18 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
     if (lowLatencyMode) {
         // Ultra-Low-Latency mode: present the newest decoded frame immediately
         // on VSync with zero startup buffering or scheduled holds. If NVDEC is
-        // finishing a frame just after VSync, perform a short Just-In-Time
-        // micro-wait (up to 10 ms; render+submit is <0.5 ms so >5 ms VSync
-        // margin remains) to catch it in this VSync period instead of
-        // repeating the stale frame for a full 16.6 ms.
-        if (queue.empty() && bufferFrame != nullptr) {
+        // finishing a frame just after VSync, perform a stock-clock-safe
+        // Just-In-Time micro-wait (capped at 4 ms so 4 ms + ~4.5 ms stock GPU
+        // + ~1.5 ms CPU stays well under 16.67 ms). If the previous VSync
+        // already slipped (>18 ms), skip the wait so the swapchain catches up
+        // immediately instead of compounding +16.67 ms slips.
+        const bool vsyncSlipped =
+            lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
+            (now - lastLowLatencyPop) > std::chrono::milliseconds(18);
+        if (queue.empty() && bufferFrame != nullptr && !vsyncSlipped) {
             m_waitingForFrame = true;
             m_frameReadyCv.wait_for(
-                lock, std::chrono::milliseconds(10),
+                lock, std::chrono::milliseconds(4),
                 [this] {
                     return !queue.empty() || !lowLatencyMode ||
                            bufferFrame == nullptr;
@@ -129,6 +133,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 fakeFrameUsedStat++;
                 emptyQueueStat++;
             }
+            lastLowLatencyPop = now;
             return bufferFrame;
         }
 
@@ -149,6 +154,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         }
         localClockPacedFrameStat++;
         countPresentedLocked(bufferFrame, now);
+        lastLowLatencyPop = now;
         return bufferFrame;
     }
 
@@ -304,6 +310,7 @@ void AVFrameQueue::configure(
     streamFps = configuredStreamFps;
     adaptiveFrameInterval = std::chrono::nanoseconds::zero();
     drawClockStarted = false;
+    lastLowLatencyPop = {};
     averageDrawInterval = std::chrono::nanoseconds::zero();
     arrivalClockStarted = false;
     arrivalWindowFrames = 0;
@@ -335,6 +342,7 @@ void AVFrameQueue::setLowLatencyMode(bool enabled) {
     }
 
     lowLatencyMode = enabled;
+    lastLowLatencyPop = {};
     frameCredit = 0.0;
     if (lowLatencyMode) {
         limit = 1;
@@ -638,6 +646,7 @@ void AVFrameQueue::cleanup() {
     localClockPacedFrameStat = 0;
     playoutResyncStat = 0;
     drawClockStarted = false;
+    lastLowLatencyPop = {};
     averageDrawInterval = std::chrono::nanoseconds::zero();
     arrivalClockStarted = false;
     arrivalWindowFrames = 0;

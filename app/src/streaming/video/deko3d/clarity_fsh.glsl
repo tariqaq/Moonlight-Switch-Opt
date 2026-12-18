@@ -138,8 +138,9 @@ void main()
     float yC;
     vec2 cbcr;
 
-    if (!doDownscale && !doClarity && !doChroma) {
-        // Ultra-fast passthrough path (Clarity Off at native/upscale): 2 taps total.
+    if (!doDownscale && !doClarity) {
+        // Ultra-fast passthrough path (Clarity Off / Sharpness 0 at native/upscale):
+        // 1-tap luma + 1-tap bilinear chroma, skipping 4-neighbor CAS and edge chroma.
         yC = texture(plane0, uv).r;
         cbcr = texture(plane1, uv).rg;
     } else {

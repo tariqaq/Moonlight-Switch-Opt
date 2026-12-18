@@ -236,6 +236,8 @@ static void VideoReceiveThreadProc(void* context) {
 
     bool hasReceivedData = false;
     bool hasReceivedFullFrame = false;
+    uint64_t lastPacketUs = 0;
+    int prevBatchCount = 0;
 
     waitingForVideoMs = 0;
     while (!PltIsThreadInterrupted(&receiveThread)) {
@@ -268,11 +270,16 @@ static void VideoReceiveThreadProc(void* context) {
             }
 
             // Receive timed out; try again
+            prevBatchCount = 0;
             continue;
         }
 
-        // Drain the first packet plus any immediately queued datagrams in a
-        // non-blocking MSG_DONTWAIT loop before blocking again.
+        // Adaptive MSG_DONTWAIT burst drain: only probe non-blocking when packets
+        // are arriving back-to-back (<= 250 us apart or previous burst drained > 1).
+        // Avoids guaranteed-EAGAIN bsd:u IPCs on Core 3 for Wi-Fi-paced traffic.
+        uint64_t nowUs = PltGetMicroseconds();
+        bool drainBurst = (lastPacketUs != 0 && (nowUs - lastPacketUs) <= 250) || prevBatchCount > 1;
+
         bool fatalError = false;
         int batchCount = 0;
         int pushedInBatch = 0;
@@ -317,7 +324,7 @@ static void VideoReceiveThreadProc(void* context) {
             }
 
             batchCount++;
-            if (batchCount >= VIDEO_RECV_MAX_BATCH || PltIsThreadInterrupted(&receiveThread)) {
+            if (!drainBurst || batchCount >= VIDEO_RECV_MAX_BATCH || PltIsThreadInterrupted(&receiveThread)) {
                 break;
             }
 
@@ -349,6 +356,9 @@ static void VideoReceiveThreadProc(void* context) {
         if (pushedInBatch > 1) {
             wakeVideoProcIfWaiting();
         }
+
+        lastPacketUs = (batchCount > 1) ? PltGetMicroseconds() : nowUs;
+        prevBatchCount = batchCount;
 
         if (fatalError) {
             break;

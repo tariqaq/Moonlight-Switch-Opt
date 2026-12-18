@@ -345,11 +345,21 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(out != nullptr && consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 0);
 
-    // 2. No frame arrives -> times out cleanly (~10 ms) and returns stale bufferFrame.
+    // 2. No frame arrives -> times out cleanly (~4 ms) and returns stale bufferFrame.
     out = q.pop(&consumed);
     assert(out != nullptr && !consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 1);
     assert(q.getFakeFrameUsage() == 1);
+
+    // 3. VSync-slip guard: if >18 ms elapsed since lastLowLatencyPop, skip the
+    // 4 ms JIT wait completely (0 ms wait) so the swapchain catches up.
+    std::this_thread::sleep_for(std::chrono::milliseconds(22));
+    const auto slipStart = std::chrono::steady_clock::now();
+    out = q.pop(&consumed);
+    const auto slipElapsed = std::chrono::steady_clock::now() - slipStart;
+    assert(out != nullptr && !consumed && out->pts == 200);
+    assert(slipElapsed < std::chrono::milliseconds(3));
+    assert(q.getEmptyQueueStat() == 2);
 
     q.cleanup();
     assert(g_liveFrames.load() == 0);

@@ -94,6 +94,7 @@ private:
     int streamFps = 0;
     std::chrono::nanoseconds adaptiveFrameInterval{0};
     std::chrono::steady_clock::time_point lastDraw{};
+    std::chrono::steady_clock::time_point lastLowLatencyPop{};
     std::chrono::nanoseconds averageDrawInterval{0};
     std::chrono::steady_clock::time_point arrivalWindowStart{};
     std::chrono::steady_clock::time_point lastArrival{};

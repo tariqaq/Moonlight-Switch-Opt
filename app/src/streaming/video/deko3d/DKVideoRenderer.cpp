@@ -840,11 +840,11 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
             m_video_render_stats_progress.upscaled_frames++;
 
             // Pass 2 (upscalingTargetImage -> RCAS + IGN -> swapchain)
+            // SwitchVideoContext::endFrame() flushes the queue on presentImage().
             const bool submittedPresent = submitRcasPresentPass();
             if (m_active_plan.clearPlan.skipFullClear) {
                 vctx->setSkipNextClear(true);
             }
-            vctx->queueFlush();
 
             if (submittedPresent) {
                 m_video_render_stats_progress.total_post_process_time +=
@@ -859,8 +859,6 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
             if (m_active_plan.clearPlan.skipFullClear) {
                 vctx->setSkipNextClear(true);
             }
-            // Start the GPU on the video now instead of waiting until UI endFrame.
-            vctx->queueFlush();
 
             if (m_active_plan.useEasu) {
                 m_video_render_stats_progress.total_upscaling_time +=
@@ -873,7 +871,6 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
         if (m_active_plan.clearPlan.skipFullClear) {
             vctx->setSkipNextClear(true);
         }
-        vctx->queueFlush();
 #endif
     }
 
