@@ -78,6 +78,7 @@ typedef struct _VIDEO_PACKET_RING_ITEM {
     void* buffer;
     int length;
     uint32_t reserved;
+    uint64_t recvTimeUs;
 } VIDEO_PACKET_RING_ITEM, *PVIDEO_PACKET_RING_ITEM;
 
 typedef struct _VIDEO_PACKET_RING {
@@ -164,7 +165,11 @@ static inline bool videoPacketRingIsShutdown(VIDEO_PACKET_RING* ring) {
 }
 
 // Producer-only push. Returns false if full or shut down.
-static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, int length) {
+#ifdef __cplusplus
+static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, int length, uint64_t recvTimeUs = 0u) {
+#else
+static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, int length, uint64_t recvTimeUs) {
+#endif
     if (VPP_UNLIKELY(ring == NULL || ring->items == NULL)) {
         return false;
     }
@@ -185,6 +190,7 @@ static inline bool videoPacketRingPush(VIDEO_PACKET_RING* ring, void* buffer, in
     ring->items[slot].buffer = buffer;
     ring->items[slot].length = length;
     ring->items[slot].reserved = 0u;
+    ring->items[slot].recvTimeUs = recvTimeUs;
 
     VPP_STORE(&ring->head, head + 1u, VPP_MO_RELEASE);
     return true;

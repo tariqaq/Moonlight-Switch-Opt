@@ -14,8 +14,9 @@ extern "C" {
 }
 
 namespace {
-constexpr size_t kDecoderBufferAlignment = 64;
-constexpr size_t kDecoderBufferSize = 1024 * 1024;
+constexpr size_t kPacketPoolAlignment = 64;
+constexpr size_t kInitialPacketPoolSize = 256 * 1024 + AV_INPUT_BUFFER_PADDING_SIZE;
+constexpr size_t kMaxPacketPoolSize = 4 * 1024 * 1024;
 
 #if defined(__aarch64__)
 static inline void fastCopyChunkAArch64(void* dst, const void* src, size_t len) {
@@ -198,17 +199,22 @@ int FFmpegVideoDecoder::setup(int video_format, int width, int height,
     }
     m_hw_decode_active = hw_device_ctx != nullptr;
 
-    m_ffmpeg_buffer_capacity = kDecoderBufferSize;
+    m_packet_pool_size =
+        (kInitialPacketPoolSize + kPacketPoolAlignment - 1) & ~(kPacketPoolAlignment - 1);
     m_consecutive_decode_errors = 0;
     m_reconnect_requested = false;
     m_stats_window_start = 0;
+    m_video_decode_stats_progress = {};
+    {
+        std::lock_guard<std::mutex> lock(m_stats_mutex);
+        m_video_decode_stats_published = {};
+        m_video_decode_stats_snapshot = {};
+    }
 
-    const size_t allocSize =
-        (m_ffmpeg_buffer_capacity + AV_INPUT_BUFFER_PADDING_SIZE + kDecoderBufferAlignment - 1) &
-        ~(kDecoderBufferAlignment - 1);
-    m_ffmpeg_buffer = static_cast<char*>(std::aligned_alloc(kDecoderBufferAlignment, allocSize));
-    if (m_ffmpeg_buffer == nullptr) {
-        brls::Logger::error("FFmpeg: Not enough memory for decode buffer");
+    m_packet_pool = av_buffer_pool_init(m_packet_pool_size, nullptr);
+    if (m_packet_pool == nullptr) {
+        brls::Logger::error("FFmpeg: Not enough memory for packet buffer pool");
+        m_packet_pool_size = 0;
         cleanup();
         return AVERROR(ENOMEM);
     }
@@ -236,6 +242,9 @@ void FFmpegVideoDecoder::cleanup() {
     m_decoder_finalized = false;
     m_hw_decode_active = false;
 
+    if (m_packet) {
+        av_packet_unref(m_packet);
+    }
     av_packet_free(&m_packet);
 
     if (m_staging_frame) {
@@ -250,11 +259,15 @@ void FFmpegVideoDecoder::cleanup() {
         avcodec_free_context(&m_decoder_context);
     }
 
-    if (m_ffmpeg_buffer) {
-        free(m_ffmpeg_buffer);
-        m_ffmpeg_buffer = nullptr;
+    if (m_packet_pool) {
+        av_buffer_pool_uninit(&m_packet_pool);
     }
-    m_ffmpeg_buffer_capacity = 0;
+    m_packet_pool_size = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_stats_mutex);
+        m_video_decode_stats_published = {};
+        m_video_decode_stats_snapshot = {};
+    }
 
     AVFrameHolder::instance().cleanup();
     m_decoder = nullptr;
@@ -266,27 +279,6 @@ void FFmpegVideoDecoder::cleanup() {
 int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
     if (!decode_unit || decode_unit->fullLength <= 0)
         return DR_NEED_IDR;
-    // Grow the cache-aligned reassembly buffer for oversized frames (large
-    // keyframes at high bitrate) instead of dropping them.
-    if (static_cast<size_t>(decode_unit->fullLength) > m_ffmpeg_buffer_capacity) {
-        constexpr size_t kAlign = 64;
-        const size_t capacity =
-            (static_cast<size_t>(decode_unit->fullLength) * 3 / 2 + kAlign - 1) &
-            ~(kAlign - 1);
-        const size_t allocSize =
-            (capacity + AV_INPUT_BUFFER_PADDING_SIZE + kAlign - 1) &
-            ~(kAlign - 1);
-        char* grown = static_cast<char*>(std::aligned_alloc(kAlign, allocSize));
-        if (grown == nullptr) {
-            brls::Logger::error("FFmpeg: Could not grow the decode buffer to {} bytes",
-                                capacity);
-            return DR_NEED_IDR;
-        }
-        free(m_ffmpeg_buffer);
-        brls::Logger::info("FFmpeg: Decode buffer grown to {} bytes", capacity);
-        m_ffmpeg_buffer = grown;
-        m_ffmpeg_buffer_capacity = capacity;
-    }
 
     {
         PLENTRY entry = decode_unit->bufferList;
@@ -313,10 +305,48 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             return DR_NEED_IDR;
         }
 
+        // Acquire a pooled AVBufferRef so avcodec_send_packet() retains our
+        // refcounted buffer directly without a hidden av_packet_ref() memcpy.
+        const size_t requiredSize =
+            static_cast<size_t>(decode_unit->fullLength) + AV_INPUT_BUFFER_PADDING_SIZE;
+        AVBufferRef* buf = nullptr;
+        if (requiredSize <= m_packet_pool_size && m_packet_pool != nullptr) {
+            buf = av_buffer_pool_get(m_packet_pool);
+        } else if (requiredSize <= kMaxPacketPoolSize) {
+            const size_t newPoolSize =
+                ((requiredSize * 3 / 2) + kPacketPoolAlignment - 1) &
+                ~(kPacketPoolAlignment - 1);
+            AVBufferPool* grownPool = av_buffer_pool_init(newPoolSize, nullptr);
+            if (grownPool == nullptr) {
+                brls::Logger::error("FFmpeg: Could not grow packet pool to {} bytes",
+                                    newPoolSize);
+                return DR_NEED_IDR;
+            }
+            if (m_packet_pool != nullptr) {
+                av_buffer_pool_uninit(&m_packet_pool);
+            }
+            m_packet_pool = grownPool;
+            m_packet_pool_size = newPoolSize;
+            brls::Logger::info("FFmpeg: Packet pool grown to {} bytes", newPoolSize);
+            buf = av_buffer_pool_get(m_packet_pool);
+        } else {
+            buf = av_buffer_alloc(requiredSize);
+        }
+
+        if (buf == nullptr || buf->data == nullptr) {
+            if (buf != nullptr) {
+                av_buffer_unref(&buf);
+            }
+            return DR_NEED_IDR;
+        }
+
+        char* dst = reinterpret_cast<char*>(buf->data);
         int length = 0;
         while (entry != nullptr) {
-            if (entry->length < 0 || entry->length > decode_unit->fullLength - length)
+            if (entry->length < 0 || entry->length > decode_unit->fullLength - length) {
+                av_buffer_unref(&buf);
                 return DR_NEED_IDR;
+            }
 #if defined(__aarch64__)
             if (entry->next != nullptr) {
                 asm volatile("prfm pldl1keep, [%0]" :: "r"(entry->next));
@@ -324,17 +354,19 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
                     asm volatile("prfm pldl1keep, [%0]" :: "r"(entry->next->data));
                 }
             }
-            fastCopyChunkAArch64(m_ffmpeg_buffer + length, entry->data,
+            fastCopyChunkAArch64(dst + length, entry->data,
                                  static_cast<size_t>(entry->length));
 #else
-            memcpy(m_ffmpeg_buffer + length, entry->data, entry->length);
+            memcpy(dst + length, entry->data, entry->length);
 #endif
             length += entry->length;
             entry = entry->next;
         }
-        if (length != decode_unit->fullLength)
+        if (length != decode_unit->fullLength) {
+            av_buffer_unref(&buf);
             return DR_NEED_IDR;
-        memset(m_ffmpeg_buffer + length, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+        }
+        memset(dst + length, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
         // Microseconds: hardware decode usually takes well under 1 ms.
         const uint64_t before_decode = LiGetMicroseconds();
@@ -342,8 +374,8 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             (before_decode / 1000) - (decode_unit->receiveTimeUs / 1000);
         m_frames_in++;
 
-        m_packet->pts = int64_t(decode_unit->presentationTimeUs) * 1000;
-        const int decoded_frames = decode(m_ffmpeg_buffer, length);
+        const int decoded_frames =
+            decode(buf, length, int64_t(decode_unit->presentationTimeUs) * 1000);
         if (decoded_frames >= 0) {
             m_consecutive_decode_errors = 0;
 
@@ -375,62 +407,65 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             if (statsNow - m_stats_window_start >= 500) {
                 m_stats_window_start = statsNow;
 
-                m_video_decode_stats_cache = m_video_decode_stats_progress;
+                VideoDecodeStats published = m_video_decode_stats_progress;
                 m_video_decode_stats_progress = {};
 
                 // Preserve dropped frames count
                 m_video_decode_stats_progress.total_received_frames =
-                    m_video_decode_stats_cache.total_received_frames +
-                    m_video_decode_stats_cache.current_received_frames;
+                    published.total_received_frames +
+                    published.current_received_frames;
                 m_video_decode_stats_progress.total_decoded_frames =
-                    m_video_decode_stats_cache.total_decoded_frames +
-                    m_video_decode_stats_cache.current_decoded_frames;
+                    published.total_decoded_frames +
+                    published.current_decoded_frames;
                 m_video_decode_stats_progress.total_reassembly_time =
-                    m_video_decode_stats_cache.total_reassembly_time +
-                    m_video_decode_stats_cache.current_reassembly_time;
+                    published.total_reassembly_time +
+                    published.current_reassembly_time;
                 m_video_decode_stats_progress.total_decode_time =
-                    m_video_decode_stats_cache.total_decode_time +
-                    m_video_decode_stats_cache.current_decode_time;
+                    published.total_decode_time +
+                    published.current_decode_time;
                 m_video_decode_stats_progress.total_decoder_delay_time =
-                    m_video_decode_stats_cache.total_decoder_delay_time +
-                    m_video_decode_stats_cache.current_decoder_delay_time;
+                    published.total_decoder_delay_time +
+                    published.current_decoder_delay_time;
 
                 m_video_decode_stats_progress.network_dropped_frames =
-                    m_video_decode_stats_cache.network_dropped_frames;
+                    published.network_dropped_frames;
 
                 const uint64_t now = statsNow;
-                m_video_decode_stats_cache.current_host_fps =
-                    (float)m_video_decode_stats_cache.total_frames /
-                    ((float)(now - m_video_decode_stats_cache.measurement_start_timestamp) /
+                published.current_host_fps =
+                    (float)published.total_frames /
+                    ((float)(now - published.measurement_start_timestamp) /
                      1000);
-                m_video_decode_stats_cache.current_received_fps =
-                    (float)m_video_decode_stats_cache.current_received_frames /
-                    ((float)(now - m_video_decode_stats_cache.measurement_start_timestamp) /
+                published.current_received_fps =
+                    (float)published.current_received_frames /
+                    ((float)(now - published.measurement_start_timestamp) /
                      1000);
-                m_video_decode_stats_cache.current_decoded_fps =
-                    (float)m_video_decode_stats_cache.current_decoded_frames /
-                    ((float)(now - m_video_decode_stats_cache.measurement_start_timestamp) /
+                published.current_decoded_fps =
+                    (float)published.current_decoded_frames /
+                    ((float)(now - published.measurement_start_timestamp) /
                      1000);
 
-                m_video_decode_stats_cache.current_receive_time =
-                    (float)m_video_decode_stats_cache.current_reassembly_time /
-                    (float)m_video_decode_stats_cache.current_received_frames;
-                m_video_decode_stats_cache.current_decoding_time =
-                    (float)m_video_decode_stats_cache.current_decode_time / 1000.0f /
-                    (float)m_video_decode_stats_cache.current_decoded_frames;
-                m_video_decode_stats_cache.current_decoder_delay =
-                    (float)m_video_decode_stats_cache.current_decoder_delay_time /
-                    (float)m_video_decode_stats_cache.current_decoded_frames;
+                published.current_receive_time =
+                    (float)published.current_reassembly_time /
+                    (float)published.current_received_frames;
+                published.current_decoding_time =
+                    (float)published.current_decode_time / 1000.0f /
+                    (float)published.current_decoded_frames;
+                published.current_decoder_delay =
+                    (float)published.current_decoder_delay_time /
+                    (float)published.current_decoded_frames;
 
-                m_video_decode_stats_cache.session_receive_time =
-                    (float)m_video_decode_stats_cache.total_reassembly_time /
-                    (float)m_video_decode_stats_cache.total_received_frames;
-                m_video_decode_stats_cache.session_decoding_time =
-                    (float)m_video_decode_stats_cache.total_decode_time / 1000.0f /
-                    (float)m_video_decode_stats_cache.total_decoded_frames;
-                m_video_decode_stats_cache.session_decoder_delay =
-                    (float)m_video_decode_stats_cache.total_decoder_delay_time /
-                    (float)m_video_decode_stats_cache.total_decoded_frames;
+                published.session_receive_time =
+                    (float)published.total_reassembly_time /
+                    (float)published.total_received_frames;
+                published.session_decoding_time =
+                    (float)published.total_decode_time / 1000.0f /
+                    (float)published.total_decoded_frames;
+                published.session_decoder_delay =
+                    (float)published.total_decoder_delay_time /
+                    (float)published.total_decoded_frames;
+
+                std::lock_guard<std::mutex> lock(m_stats_mutex);
+                m_video_decode_stats_published = published;
             }
         } else {
             // This runs on moonlight-common-c's video decoder thread, so it
@@ -457,20 +492,26 @@ int FFmpegVideoDecoder::capabilities() const {
     return CAPABILITY_SLICES_PER_FRAME(4) | CAPABILITY_DIRECT_SUBMIT;
 }
 
-int FFmpegVideoDecoder::decode(char* indata, int inlen) {
-    m_packet->data = (uint8_t*)indata;
+int FFmpegVideoDecoder::decode(AVBufferRef* buf, int inlen, int64_t pts) {
+    av_packet_unref(m_packet);
+    m_packet->buf = buf;
+    m_packet->data = buf->data;
     m_packet->size = inlen;
+    m_packet->pts = pts;
 
     int decoded_frames = 0;
     int err = avcodec_send_packet(m_decoder_context, m_packet);
     if (err == AVERROR(EAGAIN)) {
         decoded_frames = drain_frames();
         if (decoded_frames < 0) {
+            av_packet_unref(m_packet);
             return decoded_frames;
         }
 
         err = avcodec_send_packet(m_decoder_context, m_packet);
     }
+
+    av_packet_unref(m_packet);
 
     if (err != 0) {
         char error[512];
@@ -545,5 +586,7 @@ int FFmpegVideoDecoder::get_frame(bool native_frame, AVFrame** frame) {
 }
 
 VideoDecodeStats* FFmpegVideoDecoder::video_decode_stats() {
-    return (VideoDecodeStats*)&m_video_decode_stats_cache;
+    std::lock_guard<std::mutex> lock(m_stats_mutex);
+    m_video_decode_stats_snapshot = m_video_decode_stats_published;
+    return &m_video_decode_stats_snapshot;
 }

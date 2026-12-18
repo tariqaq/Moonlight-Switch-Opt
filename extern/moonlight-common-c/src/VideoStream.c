@@ -307,7 +307,8 @@ static void VideoReceiveThreadProc(void* context) {
 #endif
 
             if (err >= minSize) {
-                if (videoPacketRingPush(&videoPacketRing, buffer, err)) {
+                uint64_t pktRecvTimeUs = (batchCount == 0) ? nowUs : PltGetMicroseconds();
+                if (videoPacketRingPush(&videoPacketRing, buffer, err, pktRecvTimeUs)) {
                     // Ownership transferred to VideoProc via the SPSC ring
                     buffer = NULL;
                     pushedInBatch++;
@@ -437,7 +438,10 @@ static void VideoProcessThreadProc(void* context) {
         packet->timestamp = BE32(packet->timestamp);
         packet->ssrc = BE32(packet->ssrc);
 
-        int queueStatus = RtpvAddPacket(&rtpQueue, packet, pktLen, (PRTPV_QUEUE_ENTRY)&packetBuffer[decryptedSize]);
+        PRTPV_QUEUE_ENTRY queueEntry = (PRTPV_QUEUE_ENTRY)&packetBuffer[decryptedSize];
+        queueEntry->receiveTimeUs = item.recvTimeUs;
+
+        int queueStatus = RtpvAddPacket(&rtpQueue, packet, pktLen, queueEntry);
 
         if (encrypted) {
             if (queueStatus == RTPF_RET_QUEUED) {

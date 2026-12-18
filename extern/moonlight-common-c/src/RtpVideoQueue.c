@@ -39,6 +39,23 @@ static void purgeListEntries(PRTPV_QUEUE_LIST list) {
 void RtpvCleanupQueue(PRTP_VIDEO_QUEUE queue) {
     purgeListEntries(&queue->pendingFecBlockList);
     purgeListEntries(&queue->completedFecBlockList);
+
+    if (queue->fecPackets != NULL) {
+        free(queue->fecPackets);
+        queue->fecPackets = NULL;
+    }
+    if (queue->fecMarks != NULL) {
+        free(queue->fecMarks);
+        queue->fecMarks = NULL;
+    }
+    queue->fecScratchCapacity = 0;
+
+    if (queue->cachedRs != NULL) {
+        reed_solomon_release((reed_solomon*)queue->cachedRs);
+        queue->cachedRs = NULL;
+    }
+    queue->cachedRsDataShards = 0;
+    queue->cachedRsParityShards = 0;
 }
 
 static void insertEntryIntoList(PRTPV_QUEUE_LIST list, PRTPV_QUEUE_ENTRY entry) {
@@ -258,25 +275,51 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         return -1;
     }
 
-    reed_solomon* rs = NULL;
-    unsigned char** packets = calloc(totalPackets, sizeof(unsigned char*));
-    unsigned char* marks = calloc(totalPackets, sizeof(unsigned char));
-    if (packets == NULL || marks == NULL) {
-        ret = -2;
-        goto cleanup;
+    if (totalPackets > queue->fecScratchCapacity) {
+        unsigned char** newPackets = malloc(totalPackets * sizeof(unsigned char*));
+        unsigned char* newMarks = malloc(totalPackets * sizeof(unsigned char));
+        if (newPackets == NULL || newMarks == NULL) {
+            free(newPackets);
+            free(newMarks);
+            ret = -2;
+            goto cleanup;
+        }
+        free(queue->fecPackets);
+        free(queue->fecMarks);
+        queue->fecPackets = newPackets;
+        queue->fecMarks = newMarks;
+        queue->fecScratchCapacity = totalPackets;
     }
 
-    rs = reed_solomon_new(queue->bufferDataPackets, queue->bufferParityPackets);
+    unsigned char** packets = queue->fecPackets;
+    unsigned char* marks = queue->fecMarks;
+    memset(packets, 0, totalPackets * sizeof(unsigned char*));
+    memset(marks, 1, totalPackets * sizeof(unsigned char));
 
-    // This could happen in an OOM condition, but it could also mean the FEC data
-    // that we fed to reed_solomon_new() is bogus, so we'll assert to get a better look.
-    LC_ASSERT(rs != NULL);
-    if (rs == NULL) {
-        ret = -3;
-        goto cleanup;
+    reed_solomon* rs = (reed_solomon*)queue->cachedRs;
+    if (rs == NULL ||
+        queue->cachedRsDataShards != (int)queue->bufferDataPackets ||
+        queue->cachedRsParityShards != (int)queue->bufferParityPackets) {
+        if (rs != NULL) {
+            reed_solomon_release(rs);
+            queue->cachedRs = NULL;
+            queue->cachedRsDataShards = 0;
+            queue->cachedRsParityShards = 0;
+        }
+        rs = reed_solomon_new(queue->bufferDataPackets, queue->bufferParityPackets);
+
+        // This could happen in an OOM condition, but it could also mean the FEC data
+        // that we fed to reed_solomon_new() is bogus, so we'll assert to get a better look.
+        LC_ASSERT(rs != NULL);
+        if (rs == NULL) {
+            ret = -3;
+            goto cleanup;
+        }
+
+        queue->cachedRs = rs;
+        queue->cachedRsDataShards = (int)queue->bufferDataPackets;
+        queue->cachedRsParityShards = (int)queue->bufferParityPackets;
     }
-
-    memset(marks, 1, sizeof(char) * (totalPackets));
 
     int receiveSize = StreamConfig.packetSize + MAX_RTP_HEADER_SIZE;
     int packetBufferSize = receiveSize + sizeof(RTPV_QUEUE_ENTRY);
@@ -452,14 +495,6 @@ cleanup_packets:
     }
 
 cleanup:
-    reed_solomon_release(rs);
-
-    if (packets != NULL)
-        free(packets);
-
-    if (marks != NULL)
-        free(marks);
-
     return ret;
 }
 
@@ -697,7 +732,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         // being able to reconstruct a full frame from it.
         connectionSawFrame(queue->currentFrameNumber);
 
-        queue->bufferFirstRecvTimeUs = PltGetMicroseconds();
+        queue->bufferFirstRecvTimeUs = (packetEntry->receiveTimeUs != 0) ? packetEntry->receiveTimeUs : PltGetMicroseconds();
         queue->bufferLowestSequenceNumber = U16(packet->sequenceNumber - fecIndex);
         queue->nextContiguousSequenceNumber = queue->bufferLowestSequenceNumber;
         queue->receivedDataPackets = 0;

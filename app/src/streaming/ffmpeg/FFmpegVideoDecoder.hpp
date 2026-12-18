@@ -3,6 +3,11 @@
 #include "IFFmpegVideoDecoder.hpp"
 #include "AVFrameHolder.hpp"
 #include "FFmpegVideoDecoderPlatformHelpers.hpp"
+#include <mutex>
+
+extern "C" {
+#include <libavutil/buffer.h>
+}
 
 class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
   public:
@@ -17,7 +22,7 @@ class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
     VideoDecodeStats* video_decode_stats() override;
 
   private:
-    int decode(char* indata, int inlen);
+    int decode(AVBufferRef* buf, int inlen, int64_t pts);
     int drain_frames();
     int get_frame(bool native_frame, AVFrame** frame);
     int configure_decoder_context();
@@ -44,11 +49,12 @@ class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
     bool m_decoder_finalized = false;
 
     VideoDecodeStats m_video_decode_stats_progress = {};
-    VideoDecodeStats m_video_decode_stats_cache = {};
+    VideoDecodeStats m_video_decode_stats_published = {};
+    VideoDecodeStats m_video_decode_stats_snapshot = {};
+    mutable std::mutex m_stats_mutex;
     uint64_t m_stats_window_start = 0;
     int m_consecutive_decode_errors = 0;
     bool m_reconnect_requested = false;
-    size_t m_ffmpeg_buffer_capacity = 0;
-
-    char* m_ffmpeg_buffer = nullptr;
+    AVBufferPool* m_packet_pool = nullptr;
+    size_t m_packet_pool_size = 0;
 };

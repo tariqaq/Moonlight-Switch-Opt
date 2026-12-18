@@ -59,6 +59,13 @@ typedef struct _RTP_VIDEO_QUEUE {
     uint64_t lastOosFramePresentationTimestamp;
     bool receivedOosData;
 
+    unsigned char** fecPackets;
+    unsigned char* fecMarks;
+    unsigned int fecScratchCapacity;
+    void* cachedRs;
+    int cachedRsDataShards;
+    int cachedRsParityShards;
+
     RTP_VIDEO_QUEUE_STATS stats; // the above values are short-lived, this tracks stats for the life of the queue
 } RTP_VIDEO_QUEUE, *PRTP_VIDEO_QUEUE;
 

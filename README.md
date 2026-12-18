@@ -2,10 +2,10 @@
 
 **Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream).
 
-## Key Optimizations (`v1.0.14-switch1`)
+## Key Optimizations (`v1.0.15-switch1`)
 
 - **3-Core Horizon OS Threading & Zero-Malloc Network Pipeline**
-  - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
+  - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, accurate socket-receive timestamps, reusable FEC recovery workspace & cached Reed-Solomon matrices (`RtpVideoQueue`), and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
   - Waiting-count-gated `LinkedBlockingQueue` condition variable signaling and thread-local peer-data latches.
 - **Horizon OS System Core (Core 3) Offload**
   - Host-requested motion gating (`setMotionEventState`): SixAxis/gyro polling and ENet motion UDP packets are disabled unless the host explicitly requests them (eliminating ~120 unnecessary UDP packets/sec and `hid`/`bsd:u` load).
@@ -18,7 +18,8 @@
   - Optional **VSync** toggle in Settings (On by default): when turned Off in Ultra-Low-Latency mode, switches dynamically to a **3-buffer Mailbox swapchain (`swapInterval = 0`)** with a **20 ms jitter-free frame-driven present** in `AVFrameHolder` to eliminate VSync queue wait entirely (while preserving 2-buffer double-buffering when VSync is On or after exiting the stream, and automatically restoring VSync when opening the in-game overlay or suspending).
   - AArch64 NEON/ASM hot paths: 64-byte unrolled `ldp q`/`stp q` + `prfm pldl1keep` packet reassembly in `FFmpegVideoDecoder`, NEON 8-wide `applyVolume()` in `AudrenAudioRenderer`, and direct `cntpct_el0` 19.2 MHz fixed-point timers.
   - Atomic `AVFrameHolder::pushTransferredAndAcquire()` with reusable `m_staging_frame` in `FFmpegVideoDecoder` (cuts decode-thread mutex locks from 4/frame to 1/frame, 0 on `EAGAIN`).
-  - Zero-allocation templated `AVFrameHolder::get()`, reverse-scan PTS arrival lookup, and NVDEC DFS framerate/timebase clocking.
+  - Pooled refcounted `AVBufferPool` packets in `FFmpegVideoDecoder` eliminating FFmpeg's hidden `av_packet_ref()` per-frame copy, plus thread-safe `VideoDecodeStats` snapshots and single-lock `AVFrameHolderStatsSnapshot` telemetry.
+  - Streaming input polled and transmitted ahead of `session->draw()` to cut input-to-host latency.
 - **Deko3D GPU & Presentation Pipeline**
   - Double-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()` and single-flush Deko3D submit (cutting Core 3 `nvdrv` GPU submit ioctls in half).
   - 1-pass Deko3D Clarity pipeline (vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding) and 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space `textureGather` EASU with edge-aligned chroma + vectorized RCAS + triangular-PDF IGN debanding).

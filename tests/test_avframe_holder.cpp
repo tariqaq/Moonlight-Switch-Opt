@@ -481,6 +481,51 @@ static void testUltraLowLatencyVsyncOffFrameDriven() {
     assert(g_activeRefs.load() == 0);
 }
 
+static void testStatsSnapshot() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+    q.setVsyncEnabled(false);
+
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 10);
+    assert(q.pushTransferred(f1));
+    AVFrame* f2 = q.acquireWriteFrame();
+    markDecoded(f2, 20);
+    assert(q.pushTransferred(f2)); // overflows f1
+
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 20);
+
+    const AVFrameHolderStatsSnapshot snap = q.getStatsSnapshot();
+    assert(snap.lowLatencyMode == q.isLowLatencyMode());
+    assert(snap.vsyncEnabled == q.isVsyncEnabled());
+    assert(snap.fakeFrameStat == q.getFakeFrameUsage());
+    assert(snap.frameDropStat == q.getFramesDropStat());
+    assert(snap.queueEmptyStat == q.getEmptyQueueStat());
+    assert(snap.rebufferHoldStat == q.getRebufferHoldStat());
+    assert(snap.overflowDropStat == q.getOverflowDropStat());
+    assert(snap.pacingSkipStat == q.getPacingSkipStat());
+    assert(snap.scheduledHoldStat == q.getScheduledHoldStat());
+    assert(snap.localClockPacedFrameStat == q.getLocalClockPacedFrameStat());
+    assert(snap.playoutResyncStat == q.getPlayoutResyncStat());
+    assert(snap.estimatedSourceFps == q.getEstimatedSourceFps());
+    assert(snap.maxPushBurstStat == q.getMaxPushBurstStat());
+    assert(snap.queueSize == q.size());
+    assert(snap.targetDepth == q.targetDepth());
+    assert(snap.capacity == q.capacity());
+    assert(snap.avgQueueWaitMs == q.getAverageQueueWaitMs());
+    assert(snap.avgDrawIntervalMs == q.getAverageDrawIntervalMs());
+    assert(snap.maxDrawIntervalMs == q.getMaxDrawIntervalMs());
+    assert(snap.jitCatchStat == q.getJitCatchStat());
+    assert(snap.jitTimeoutStat == q.getJitTimeoutStat());
+    assert(snap.vsyncSlipStat == q.getVsyncSlipStat());
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
 int main() {
     testUltraLowLatencyBurstAndImmediatePresent();
     testUltraLowLatencyNonTransferPush();
@@ -490,6 +535,7 @@ int main() {
     testPushTransferredAndAcquireAndArrivalLookup();
     testUltraLowLatencyJitMicroWait();
     testUltraLowLatencyVsyncOffFrameDriven();
+    testStatsSnapshot();
     std::printf("test_avframe_holder: all tests passed\n");
     return 0;
 }

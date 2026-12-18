@@ -25,6 +25,31 @@ struct FrameCounter {
     double latencyMs = -1.0;
 };
 
+struct AVFrameHolderStatsSnapshot {
+    bool lowLatencyMode = true;
+    bool vsyncEnabled = true;
+    size_t fakeFrameStat = 0;
+    size_t frameDropStat = 0;
+    size_t queueEmptyStat = 0;
+    size_t rebufferHoldStat = 0;
+    size_t overflowDropStat = 0;
+    size_t pacingSkipStat = 0;
+    size_t scheduledHoldStat = 0;
+    size_t localClockPacedFrameStat = 0;
+    size_t playoutResyncStat = 0;
+    double estimatedSourceFps = 0.0;
+    size_t maxPushBurstStat = 0;
+    size_t queueSize = 0;
+    size_t targetDepth = 0;
+    size_t capacity = 0;
+    double avgQueueWaitMs = 0.0;
+    double avgDrawIntervalMs = 0.0;
+    double maxDrawIntervalMs = 0.0;
+    size_t jitCatchStat = 0;
+    size_t jitTimeoutStat = 0;
+    size_t vsyncSlipStat = 0;
+};
+
 class AVFrameQueue {
 public:
     explicit AVFrameQueue();
@@ -63,6 +88,7 @@ public:
     [[nodiscard]] size_t getJitCatchStat() const;
     [[nodiscard]] size_t getJitTimeoutStat() const;
     [[nodiscard]] size_t getVsyncSlipStat() const;
+    [[nodiscard]] AVFrameHolderStatsSnapshot getStatsSnapshot() const;
 
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival);
     [[nodiscard]] FrameCounter frameCounter() const;
@@ -223,6 +249,7 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getJitCatchStat() const { return m_frame_queue.getJitCatchStat(); }
     [[nodiscard]] size_t getJitTimeoutStat() const { return m_frame_queue.getJitTimeoutStat(); }
     [[nodiscard]] size_t getVsyncSlipStat() const { return m_frame_queue.getVsyncSlipStat(); }
+    [[nodiscard]] AVFrameHolderStatsSnapshot getStatsSnapshot() const { return m_frame_queue.getStatsSnapshot(); }
 
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival) {
         m_frame_queue.recordArrival(pts, arrival);

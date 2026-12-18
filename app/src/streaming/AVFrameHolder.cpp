@@ -589,6 +589,40 @@ size_t AVFrameQueue::getVsyncSlipStat() const {
     return vsyncSlipStat;
 }
 
+AVFrameHolderStatsSnapshot AVFrameQueue::getStatsSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AVFrameHolderStatsSnapshot snap;
+    snap.lowLatencyMode = lowLatencyMode;
+    snap.vsyncEnabled = vsyncEnabled;
+    snap.fakeFrameStat = fakeFrameUsedStat;
+    snap.frameDropStat = framesDroppedStat;
+    snap.queueEmptyStat = emptyQueueStat;
+    snap.rebufferHoldStat = rebufferHoldStat;
+    snap.overflowDropStat = overflowDropStat;
+    snap.pacingSkipStat = pacingSkipStat;
+    snap.scheduledHoldStat = scheduledHoldStat;
+    snap.localClockPacedFrameStat = localClockPacedFrameStat;
+    snap.playoutResyncStat = playoutResyncStat;
+    snap.estimatedSourceFps = estimatedSourceFps;
+    snap.maxPushBurstStat = maxPushBurstStat;
+    snap.queueSize = queue.size();
+    snap.targetDepth = targetBufferedFrames;
+    snap.capacity = limit;
+    snap.avgQueueWaitMs = avgQueueWaitMs;
+    snap.avgDrawIntervalMs =
+        lastAvgDrawIntervalMs > 0.0
+            ? lastAvgDrawIntervalMs
+            : (drawWindowCount > 0
+                   ? (drawWindowSumMs / static_cast<double>(drawWindowCount))
+                   : 0.0);
+    snap.maxDrawIntervalMs =
+        lastMaxDrawIntervalMs > 0.0 ? lastMaxDrawIntervalMs : drawWindowMaxMs;
+    snap.jitCatchStat = jitCatchStat;
+    snap.jitTimeoutStat = jitTimeoutStat;
+    snap.vsyncSlipStat = vsyncSlipStat;
+    return snap;
+}
+
 AVFrame* AVFrameQueue::acquireFrameLocked() {
     if (!freeQueue.empty()) {
         AVFrame* frame = freeQueue.front();

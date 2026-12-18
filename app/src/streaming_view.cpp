@@ -348,11 +348,8 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
         return;
     }
 
-    session->draw(vg, (int)width, (int)height);
-
-    // Poll HID state once right after the post-VSync beginFrame() boundary so
-    // handleInput, handleControllers, and all combo checks share a single fresh
-    // cached padUpdate pass right before queuing packets to InputSend.
+    // Poll HID state and send controller input immediately after beginFrame()
+    // so input packets leave before session->draw() blocks on JIT/frame wait.
     Application::getPlatform()->getInputManager()->refreshPadState();
 
     if (!tempInputLock && session->is_active())
@@ -362,6 +359,8 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
         return;
     handleOverlayCombo();
     handleMouseInputCombo();
+
+    session->draw(vg, (int)width, (int)height);
 
     if (session->connection_status_is_poor()) {
         nvgFontSize(vg, 20);
@@ -504,6 +503,8 @@ std::string StreamingView::buildStatsText() {
             stats->video_render_stats.sharpening_time, 2);
     }
 
+    const auto fhStats = AVFrameHolder::instance().getStatsSnapshot();
+
     statistics += fmt::format(
         "Frame pacing mode: {}\n"
         "Frames queue underflows | skipped: {} | {}\n"
@@ -514,28 +515,28 @@ std::string StreamingView::buildStatsText() {
         "Playout resyncs | estimated source: {} | {:.2f} FPS\n"
         "Max pushes between draws: {}\n"
         "Frames queue depth | target | capacity: {} | {} | {}",
-        AVFrameHolder::instance().isLowLatencyMode() ? "Ultra-Low Latency" : "Smooth",
-        AVFrameHolder::instance().getFakeFrameStat(),
-        AVFrameHolder::instance().getFrameDropStat(),
-        AVFrameHolder::instance().getFrameQueueEmptyStat(),
-        AVFrameHolder::instance().getFrameQueueRebufferHoldStat(),
-        AVFrameHolder::instance().getFrameQueueOverflowDropStat(),
-        AVFrameHolder::instance().getFrameQueuePacingSkipStat(),
-        AVFrameHolder::instance().getFrameQueueScheduledHoldStat(),
-        AVFrameHolder::instance().getFrameQueueLocalClockPacedFrameStat(),
-        AVFrameHolder::instance().getFrameQueuePlayoutResyncStat(),
-        AVFrameHolder::instance().getFrameQueueEstimatedSourceFps(),
-        AVFrameHolder::instance().getFrameQueueMaxPushBurstStat(),
-        AVFrameHolder::instance().getFrameQueueSize(),
-        AVFrameHolder::instance().getFrameQueueTargetDepth(),
-        AVFrameHolder::instance().getFrameQueueCapacity());
+        fhStats.lowLatencyMode ? "Ultra-Low Latency" : "Smooth",
+        fhStats.fakeFrameStat,
+        fhStats.frameDropStat,
+        fhStats.queueEmptyStat,
+        fhStats.rebufferHoldStat,
+        fhStats.overflowDropStat,
+        fhStats.pacingSkipStat,
+        fhStats.scheduledHoldStat,
+        fhStats.localClockPacedFrameStat,
+        fhStats.playoutResyncStat,
+        fhStats.estimatedSourceFps,
+        fhStats.maxPushBurstStat,
+        fhStats.queueSize,
+        fhStats.targetDepth,
+        fhStats.capacity);
     const double recvMs = stats->video_decode_stats.current_receive_time;
     const double decMs = stats->video_decode_stats.current_decoding_time;
-    const double qwaitMs = AVFrameHolder::instance().getAverageQueueWaitMs();
+    const double qwaitMs = fhStats.avgQueueWaitMs;
     const double drawMs = stats->video_render_stats.rendering_time;
-    const double avgDrawMs = AVFrameHolder::instance().getAverageDrawIntervalMs();
-    const double maxDrawMs = AVFrameHolder::instance().getMaxDrawIntervalMs();
-    const bool vsyncOn = AVFrameHolder::instance().isVsyncEnabled();
+    const double avgDrawMs = fhStats.avgDrawIntervalMs;
+    const double maxDrawMs = fhStats.maxDrawIntervalMs;
+    const bool vsyncOn = fhStats.vsyncEnabled;
     const char* bottleneck = "None (Balanced)";
     if (vsyncOn && (maxDrawMs > 19.0 || avgDrawMs > 17.5)) {
         bottleneck = "GPU/Draw Cadence";
@@ -560,9 +561,9 @@ std::string StreamingView::buildStatsText() {
         "Primary bottleneck: {}",
         recvMs, decMs, qwaitMs, drawMs,
         avgDrawMs, maxDrawMs,
-        AVFrameHolder::instance().getJitCatchStat(),
-        AVFrameHolder::instance().getJitTimeoutStat(),
-        AVFrameHolder::instance().getVsyncSlipStat(),
+        fhStats.jitCatchStat,
+        fhStats.jitTimeoutStat,
+        fhStats.vsyncSlipStat,
         controllerTypeName, vsyncOn ? "On" : "Off (Mailbox)",
         LiGetPendingAudioDuration(),
         bottleneck);
