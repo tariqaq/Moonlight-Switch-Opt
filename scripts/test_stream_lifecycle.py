@@ -100,6 +100,7 @@ struct AVFrameHolder {
     template<class F> void get(F fn,bool* consumed){
         AVFrame f;*consumed=true;fn(&f);
     }
+    void cleanup(){}
 };
 void LiStopConnection(){
     assert(std::this_thread::get_id()==mainThread);events.push_back("stop");

@@ -355,10 +355,11 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(q.getFakeFrameUsage() == 1);
     assert(q.getJitTimeoutStat() == 1);
 
-    // 3. Stale-Frame Late-Latch: seed a fresh pop so lastLowLatencyPop is now,
-    // push a frame and let it age >7 ms (but <18 ms since lastLowLatencyPop),
-    // then push a fresher frame within the 3 ms late-latch window -> fresher
-    // frame supersedes the stale one.
+    // 3. Predictive Phase-Breaking Late-Latch: seed a fresh pop so
+    // lastLowLatencyPop is now, push a frame and let it age ~10.5 ms (meaning
+    // next 60 Hz frame is due in ~6.1 ms, inside the 7.5 ms wait window), then
+    // push a fresher frame 5.5 ms into pop() -> fresher frame supersedes the
+    // stale one and collapses qwait to <2 ms.
     {
         AVFrame* seed = q.acquireWriteFrame();
         markDecoded(seed, 250);
@@ -371,7 +372,7 @@ static void testUltraLowLatencyJitMicroWait() {
         assert(q.pushTransferred(stale));
 
         const auto ageDeadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(9);
+            std::chrono::steady_clock::now() + std::chrono::microseconds(10500);
         while (std::chrono::steady_clock::now() < ageDeadline) {
             std::this_thread::yield();
         }
@@ -382,7 +383,7 @@ static void testUltraLowLatencyJitMicroWait() {
                 std::this_thread::yield();
             }
             const auto d =
-                std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+                std::chrono::steady_clock::now() + std::chrono::microseconds(5500);
             while (std::chrono::steady_clock::now() < d) {
                 std::this_thread::yield();
             }
@@ -396,6 +397,7 @@ static void testUltraLowLatencyJitMicroWait() {
         freshProducer.join();
         assert(out != nullptr && consumed && out->pts == 400);
         assert(q.getJitCatchStat() == 2);
+        assert(q.getAverageQueueWaitMs() < 2.0);
     }
 
     // 4. VSync-slip guard: if >18 ms elapsed since lastLowLatencyPop, skip the

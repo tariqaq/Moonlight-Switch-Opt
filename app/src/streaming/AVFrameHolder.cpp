@@ -113,10 +113,11 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
             vsyncSlipStat++;
         }
         if (bufferFrame != nullptr && !vsyncSlipped) {
+            constexpr auto kMaxJitWait = std::chrono::microseconds(7500);
             if (queue.empty()) {
                 m_waitingForFrame = true;
                 m_frameReadyCv.wait_for(
-                    lock, std::chrono::milliseconds(6),
+                    lock, kMaxJitWait,
                     [this] {
                         return !queue.empty() || !lowLatencyMode ||
                                bufferFrame == nullptr;
@@ -133,25 +134,39 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 } else {
                     jitTimeoutStat++;
                 }
-            } else if (!queuePushTimes.empty() &&
-                       (now - queuePushTimes.front()) > std::chrono::milliseconds(7)) {
-                const size_t initialPushes = pushesSincePop;
-                m_waitingForFrame = true;
-                m_frameReadyCv.wait_for(
-                    lock, std::chrono::milliseconds(3),
-                    [this, initialPushes] {
-                        return pushesSincePop > initialPushes || !lowLatencyMode ||
-                               bufferFrame == nullptr;
-                    });
-                m_waitingForFrame = false;
-                if (!lowLatencyMode) {
-                    pushesSincePop = 0;
-                    return bufferFrame;
-                }
-                if (pushesSincePop > initialPushes) {
-                    jitCatchStat++;
-                    now = std::chrono::steady_clock::now();
-                    updateFrameCounterLocked(now);
+            } else if (!queuePushTimes.empty()) {
+                const auto frameAge =
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        now - queuePushTimes.front());
+                const auto framePeriod = std::chrono::microseconds(
+                    streamFps > 0 ? (1000000 / streamFps) : 16667);
+                if (framePeriod > kMaxJitWait &&
+                    frameAge >= (framePeriod - kMaxJitWait)) {
+                    const auto remaining = framePeriod > frameAge
+                                               ? (framePeriod - frameAge)
+                                               : std::chrono::microseconds::zero();
+                    const auto waitBudget = std::min(
+                        kMaxJitWait,
+                        remaining + std::chrono::microseconds(1500));
+                    const size_t initialPushes = pushesSincePop;
+                    m_waitingForFrame = true;
+                    m_frameReadyCv.wait_for(
+                        lock, waitBudget,
+                        [this, initialPushes] {
+                            return pushesSincePop > initialPushes ||
+                                   !lowLatencyMode ||
+                                   bufferFrame == nullptr;
+                        });
+                    m_waitingForFrame = false;
+                    if (!lowLatencyMode) {
+                        pushesSincePop = 0;
+                        return bufferFrame;
+                    }
+                    if (pushesSincePop > initialPushes) {
+                        jitCatchStat++;
+                        now = std::chrono::steady_clock::now();
+                        updateFrameCounterLocked(now);
+                    }
                 }
             }
         }

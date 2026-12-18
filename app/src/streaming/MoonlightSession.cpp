@@ -419,6 +419,7 @@ void MoonlightSession::stop(int terminate_app) {
     if (!m_suspended && m_video_renderer)
         m_video_renderer->invalidateHardwareResources();
     LiStopConnection();
+    AVFrameHolder::instance().cleanup();
 }
 
 void MoonlightSession::restart() {
