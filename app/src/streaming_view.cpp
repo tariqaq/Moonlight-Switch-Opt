@@ -321,15 +321,7 @@ void StreamingView::updateSwapInterval(bool forceVsyncOn) {
     AVFrameHolder::instance().setVsyncEnabled(vsyncOn);
     if (auto* platform = Application::getPlatform()) {
         if (auto* videoContext = platform->getVideoContext()) {
-            if (!vsyncOn) {
-                videoContext->setSwapchainBufferCount(3);
-                videoContext->setSwapInterval(0);
-            } else {
-                videoContext->setSwapInterval(1);
-                if (terminated || Settings::instance().vsync()) {
-                    videoContext->setSwapchainBufferCount(2);
-                }
-            }
+            videoContext->setSwapInterval(vsyncOn ? 1 : 0);
         }
     }
 }
@@ -784,11 +776,6 @@ void StreamingView::onLayout() {
 
 StreamingView::~StreamingView() {
     updateSwapInterval(true);
-    if (auto* platform = Application::getPlatform()) {
-        if (auto* videoContext = platform->getVideoContext()) {
-            videoContext->setSwapchainBufferCount(2);
-        }
-    }
     setMainThreadPriority(kMenuMainThreadPriority);
 
     Application::getPlatform()->disableScreenDimming(false);

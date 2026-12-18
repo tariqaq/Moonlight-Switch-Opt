@@ -46,7 +46,6 @@ class SwitchVideoContext : public VideoContext
     void endFrame() override;
     void waitIdle() override;
     void setSwapInterval(int interval) override;
-    void setSwapchainBufferCount(unsigned count) override;
     double getScaleFactor() override;
     NVGcontext* getNVGContext() override;
 
@@ -84,12 +83,9 @@ class SwitchVideoContext : public VideoContext
     void createFramebufferResources();
 
     void destroyFramebufferResources();
-    void recreateSwapchain(unsigned bufferCount);
 
     float framebufferWidth, framebufferHeight;
     int imageSlot;
-    unsigned swapchainBufferCount        = 2;
-    unsigned desiredSwapchainBufferCount = 2;
 
     dk::UniqueDevice device;
     dk::UniqueQueue queue;
