@@ -260,6 +260,12 @@ SettingsTab::SettingsTab() {
                 static_cast<FramePacingMode>(selected));
         });
 
+    vsync->init("settings/vsync"_i18n, Settings::instance().vsync(),
+                [](bool value) {
+                    Settings::instance().set_vsync(value);
+                    Settings::instance().save();
+                });
+
     streamEncryption->init(
         "settings/stream_encryption"_i18n,
         Settings::instance().stream_encryption(),

@@ -52,8 +52,10 @@ class StreamingView : public brls::Box {
     TwoFingerScrollGestureRecognizer* scrollTouchRecognizer = nullptr;
     brls::Event<bool>::Subscription windowFocusSubscription;
     bool windowFocused = true;
+    bool vsyncActive = true;
 
     void onWindowFocusChanged(bool focused);
+    void updateSwapInterval(bool forceVsyncOn = false);
     void reportTermination();
 
     std::string buildStatsText();

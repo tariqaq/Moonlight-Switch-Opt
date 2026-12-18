@@ -321,6 +321,10 @@ void Settings::load() {
                 }
             }
 
+            if (json_t* vsync = json_object_get(settings, "vsync")) {
+                m_vsync = json_typeof(vsync) == JSON_TRUE;
+            }
+
             if (json_t* clarity = json_object_get(settings, "clarity_mode")) {
                 if (json_typeof(clarity) == JSON_INTEGER) {
                     set_clarity_mode(static_cast<ClarityMode>(json_integer_value(clarity)));
@@ -654,6 +658,7 @@ void Settings::save() {
             json_object_set_new(settings, "bitrate", json_integer(m_bitrate));
             json_object_set_new(settings, "stream_encryption", m_stream_encryption ? json_true() : json_false());
             json_object_set_new(settings, "frame_pacing_mode", json_integer(static_cast<int>(m_frame_pacing_mode)));
+            json_object_set_new(settings, "vsync", m_vsync ? json_true() : json_false());
             json_object_set_new(settings, "clarity_mode", json_integer(static_cast<int>(m_clarity_mode)));
             json_object_set_new(settings, "sharpness", json_integer(m_sharpness));
             json_object_set_new(settings, "debanding", m_debanding ? json_true() : json_false());

@@ -161,6 +161,9 @@ class Settings : public Singleton<Settings> {
         return ultra_low_latency() ? 1 : 3;
     }
 
+    [[nodiscard]] bool vsync() const { return m_vsync; }
+    void set_vsync(bool value) { m_vsync = value; }
+
     [[nodiscard]] ClarityMode clarity_mode() const { return m_clarity_mode; }
     void set_clarity_mode(ClarityMode mode) {
         if (mode == ClarityMode::OFF || mode == ClarityMode::BALANCED ||
@@ -320,6 +323,7 @@ class Settings : public Singleton<Settings> {
     int m_bitrate = 10000;
     bool m_stream_encryption = false;
     FramePacingMode m_frame_pacing_mode = FramePacingMode::ULTRA_LOW_LATENCY;
+    bool m_vsync = true;
     ClarityMode m_clarity_mode = ClarityMode::BALANCED;
     int m_sharpness = 30;
     bool m_debanding = true;

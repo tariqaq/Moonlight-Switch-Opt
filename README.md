@@ -2,7 +2,7 @@
 
 **Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream).
 
-## Key Optimizations (`v1.0.12-switch1`)
+## Key Optimizations (`v1.0.13-switch1`)
 
 - **3-Core Horizon OS Threading & Zero-Malloc Network Pipeline**
   - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
@@ -15,6 +15,7 @@
 - **Ultra-Low-Latency Decode & Frame Pacing**
   - Direct-submit NVDEC (`CAPABILITY_DIRECT_SUBMIT` + `thread_type = 0`): `VideoProc` (Core 2) submits completed frames directly to NVDEC with zero `LinkedBlockingQueue` handoff, zero condvar wake, and zero context switch.
   - Ultra-Low-Latency frame pacing (`backlog = 1`, default) with **Hysteresis-Guarded JIT VSync Pacing** (`AVFrameHolder`: 5 ms empty-queue JIT micro-wait, 2.5 ms stale-frame catch only when `frameAge >= 12 ms`, >18 ms VSync-slip guard, and clean `AVFrameHolder::cleanup()` on session stop) for rock-solid 60 fps cadence with zero overflow/starvation oscillation at stock clocks.
+  - Optional **VSync** toggle in Settings (On by default): when turned Off in Ultra-Low-Latency mode, switches the swapchain to `swapInterval = 0` with frame-driven present (up to 16 ms event wait in `AVFrameHolder`) to eliminate VSync queue wait entirely (may tear; VSync is automatically restored when opening the in-game overlay, suspending, or ending the stream).
   - AArch64 NEON/ASM hot paths: 64-byte unrolled `ldp q`/`stp q` + `prfm pldl1keep` packet reassembly in `FFmpegVideoDecoder`, NEON 8-wide `applyVolume()` in `AudrenAudioRenderer`, and direct `cntpct_el0` 19.2 MHz fixed-point timers.
   - Atomic `AVFrameHolder::pushTransferredAndAcquire()` with reusable `m_staging_frame` in `FFmpegVideoDecoder` (cuts decode-thread mutex locks from 4/frame to 1/frame, 0 on `EAGAIN`).
   - Zero-allocation templated `AVFrameHolder::get()`, reverse-scan PTS arrival lookup, and NVDEC DFS framerate/timebase clocking.

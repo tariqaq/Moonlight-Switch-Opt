@@ -99,27 +99,16 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
     updateDrawIntervalWindowLocked(now);
 
     if (lowLatencyMode) {
-        // Ultra-Low-Latency mode with Late-Latch VSync Phase Alignment:
-        // - If queue is empty, wait up to 6 ms for NVDEC to finish a frame
-        //   (6 ms + ~4.5 ms stock GPU + ~1.0 ms CPU = 11.5 ms < 16.67 ms).
-        // - If the queued frame is already >7 ms old (phase-locked behind VSync),
-        //   wait up to 3 ms for a fresher frame to supersede it.
-        // - If the previous VSync already slipped (>18 ms), skip waiting so the
-        //   swapchain catches up immediately instead of compounding slips.
-        const bool vsyncSlipped =
-            lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
-            (now - lastLowLatencyPop) > std::chrono::milliseconds(18);
-        if (vsyncSlipped) {
-            vsyncSlipStat++;
-        }
-        if (bufferFrame != nullptr && !vsyncSlipped) {
+        if (!vsyncEnabled) {
+            // VSync Off (frame-driven present): block up to 16 ms waiting for
+            // the next decoded frame so we present immediately upon decode
+            // completion with zero VSync queue wait and without busy-spinning.
             if (queue.empty()) {
                 m_waitingForFrame = true;
                 m_frameReadyCv.wait_for(
-                    lock, std::chrono::milliseconds(5),
+                    lock, std::chrono::milliseconds(16),
                     [this] {
-                        return !queue.empty() || !lowLatencyMode ||
-                               bufferFrame == nullptr;
+                        return !queue.empty() || !lowLatencyMode || vsyncEnabled;
                     });
                 m_waitingForFrame = false;
                 if (!lowLatencyMode) {
@@ -130,29 +119,65 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                     jitCatchStat++;
                     now = std::chrono::steady_clock::now();
                     updateFrameCounterLocked(now);
-                } else {
+                } else if (bufferFrame != nullptr) {
                     jitTimeoutStat++;
                 }
-            } else if (!queuePushTimes.empty() &&
-                       (now - queuePushTimes.front()) >= std::chrono::milliseconds(12)) {
-                const size_t initialPushes = pushesSincePop;
-                m_waitingForFrame = true;
-                m_frameReadyCv.wait_for(
-                    lock, std::chrono::microseconds(2500),
-                    [this, initialPushes] {
-                        return pushesSincePop > initialPushes ||
-                               !lowLatencyMode ||
-                               bufferFrame == nullptr;
-                    });
-                m_waitingForFrame = false;
-                if (!lowLatencyMode) {
-                    pushesSincePop = 0;
-                    return bufferFrame;
-                }
-                if (pushesSincePop > initialPushes) {
-                    jitCatchStat++;
-                    now = std::chrono::steady_clock::now();
-                    updateFrameCounterLocked(now);
+            }
+        } else {
+            // Ultra-Low-Latency mode with VSync On:
+            // - If queue is empty, wait up to 5 ms for NVDEC to finish a frame.
+            // - If the queued frame is already >=12 ms old, wait up to 2.5 ms
+            //   for a fresher frame to supersede it.
+            // - If the previous VSync already slipped (>18 ms), skip waiting so
+            //   the swapchain catches up immediately instead of compounding slips.
+            const bool vsyncSlipped =
+                lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
+                (now - lastLowLatencyPop) > std::chrono::milliseconds(18);
+            if (vsyncSlipped) {
+                vsyncSlipStat++;
+            }
+            if (bufferFrame != nullptr && !vsyncSlipped) {
+                if (queue.empty()) {
+                    m_waitingForFrame = true;
+                    m_frameReadyCv.wait_for(
+                        lock, std::chrono::milliseconds(5),
+                        [this] {
+                            return !queue.empty() || !lowLatencyMode ||
+                                   bufferFrame == nullptr;
+                        });
+                    m_waitingForFrame = false;
+                    if (!lowLatencyMode) {
+                        pushesSincePop = 0;
+                        return bufferFrame;
+                    }
+                    if (!queue.empty()) {
+                        jitCatchStat++;
+                        now = std::chrono::steady_clock::now();
+                        updateFrameCounterLocked(now);
+                    } else {
+                        jitTimeoutStat++;
+                    }
+                } else if (!queuePushTimes.empty() &&
+                           (now - queuePushTimes.front()) >= std::chrono::milliseconds(12)) {
+                    const size_t initialPushes = pushesSincePop;
+                    m_waitingForFrame = true;
+                    m_frameReadyCv.wait_for(
+                        lock, std::chrono::microseconds(2500),
+                        [this, initialPushes] {
+                            return pushesSincePop > initialPushes ||
+                                   !lowLatencyMode ||
+                                   bufferFrame == nullptr;
+                        });
+                    m_waitingForFrame = false;
+                    if (!lowLatencyMode) {
+                        pushesSincePop = 0;
+                        return bufferFrame;
+                    }
+                    if (pushesSincePop > initialPushes) {
+                        jitCatchStat++;
+                        now = std::chrono::steady_clock::now();
+                        updateFrameCounterLocked(now);
+                    }
                 }
             }
         }
@@ -439,6 +464,22 @@ void AVFrameQueue::setLowLatencyMode(bool enabled) {
 bool AVFrameQueue::isLowLatencyMode() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return lowLatencyMode;
+}
+
+void AVFrameQueue::setVsyncEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (vsyncEnabled == enabled) {
+        return;
+    }
+    vsyncEnabled = enabled;
+    if (m_waitingForFrame) {
+        m_frameReadyCv.notify_all();
+    }
+}
+
+bool AVFrameQueue::isVsyncEnabled() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return vsyncEnabled;
 }
 
 size_t AVFrameQueue::size() const {

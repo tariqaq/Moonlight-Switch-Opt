@@ -186,6 +186,7 @@
         "frame_pacing_mode": "Frame pacing",
         "frame_pacing_low_latency": "Ultra-Low Latency",
         "frame_pacing_smooth": "Smooth (Buffered)",
+        "vsync": "VSync (Off = lower latency, may tear)",
         "stream_encryption": "Stream encryption (AES)",
         "stream_stats": "Stream statistics",
         "stream_stats_compact": "Compact",

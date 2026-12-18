@@ -31,6 +31,7 @@ class SettingsTab : public brls::Box {
     BRLS_BIND(brls::Header, header, "header");
     BRLS_BIND(brls::Slider, slider, "slider");
     BRLS_BIND(brls::SelectorCell, framePacingMode, "frame_pacing_mode");
+    BRLS_BIND(brls::BooleanCell, vsync, "vsync");
     BRLS_BIND(brls::BooleanCell, streamEncryption, "stream_encryption");
     BRLS_BIND(brls::BooleanCell, optimal, "optimal");
     BRLS_BIND(brls::BooleanCell, pcAudio, "pcAudio");

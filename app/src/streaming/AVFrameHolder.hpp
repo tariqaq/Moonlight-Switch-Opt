@@ -39,6 +39,8 @@ public:
     void configure(size_t queueLimit, int streamFps, bool transferOwnershipEnabled, size_t capacityLimit = 0);
     void setLowLatencyMode(bool enabled);
     [[nodiscard]] bool isLowLatencyMode() const;
+    void setVsyncEnabled(bool enabled);
+    [[nodiscard]] bool isVsyncEnabled() const;
     static size_t capacityFor(size_t configuredQueueSize);
 
     [[nodiscard]] size_t size() const;
@@ -95,6 +97,7 @@ private:
     size_t limit = 1;
     size_t configuredCapacityLimit = 0;
     bool lowLatencyMode = true;
+    bool vsyncEnabled = true;
     std::queue<AVFrame*> queue;
     std::queue<std::chrono::steady_clock::time_point> queuePushTimes;
     std::queue<AVFrame*> freeQueue;
@@ -186,6 +189,14 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
 
     [[nodiscard]] bool isLowLatencyMode() const {
         return m_frame_queue.isLowLatencyMode();
+    }
+
+    void setVsyncEnabled(bool enabled) {
+        m_frame_queue.setVsyncEnabled(enabled);
+    }
+
+    [[nodiscard]] bool isVsyncEnabled() const {
+        return m_frame_queue.isVsyncEnabled();
     }
 
     void cleanup() {

@@ -81,6 +81,9 @@
                 id="frame_pacing_mode"/>
 
             <brls:BooleanCell
+                id="vsync"/>
+
+            <brls:BooleanCell
                 id="stream_encryption"/>
 
             <brls:BooleanCell

@@ -100,6 +100,8 @@ StreamingView::StreamingView(const Host& host, const AppInfo& app) : host(host),
                 loader->setHidden(true);
                 if (!result.isSuccess()) {
                     showError(result.error(), [this]() { terminate(false); });
+                } else {
+                    updateSwapInterval();
                 }
             }, result.value().isSunshine());
         });
@@ -260,11 +262,13 @@ void StreamingView::onFocusGained() {
     overrideButtonsIfNeeded(true);
 
     scrollTouchRecognizer->forceReset();
+    updateSwapInterval();
 }
 
 void StreamingView::onFocusLost() {
     Box::onFocusLost();
 
+    updateSwapInterval(true);
     setMainThreadPriority(kMenuMainThreadPriority);
 
     MoonlightInputManager::instance().setInputEnabled(false);
@@ -300,6 +304,26 @@ void StreamingView::onWindowFocusChanged(bool focused) {
     MoonlightInputManager::instance().setRumbleEnabled(focused && this->focused && !terminated);
 
     session->set_suspended(!focused);
+    updateSwapInterval(!focused);
+}
+
+void StreamingView::updateSwapInterval(bool forceVsyncOn) {
+    const bool enableVsyncOff =
+        !forceVsyncOn && !Settings::instance().vsync() && windowFocused &&
+        this->focused && !terminated && session && session->is_active() &&
+        AVFrameHolder::instance().isLowLatencyMode();
+    const bool vsyncOn = !enableVsyncOff;
+
+    if (!forceVsyncOn && vsyncOn == vsyncActive)
+        return;
+
+    vsyncActive = vsyncOn;
+    AVFrameHolder::instance().setVsyncEnabled(vsyncOn);
+    if (auto* platform = Application::getPlatform()) {
+        if (auto* videoContext = platform->getVideoContext()) {
+            videoContext->setSwapInterval(vsyncOn ? 1 : 0);
+        }
+    }
 }
 
 void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
@@ -503,8 +527,9 @@ std::string StreamingView::buildStatsText() {
     const double drawMs = stats->video_render_stats.rendering_time;
     const double avgDrawMs = AVFrameHolder::instance().getAverageDrawIntervalMs();
     const double maxDrawMs = AVFrameHolder::instance().getMaxDrawIntervalMs();
+    const bool vsyncOn = AVFrameHolder::instance().isVsyncEnabled();
     const char* bottleneck = "None (Balanced)";
-    if (maxDrawMs > 19.0 || avgDrawMs > 17.5) {
+    if (vsyncOn && (maxDrawMs > 19.0 || avgDrawMs > 17.5)) {
         bottleneck = "GPU/Draw Cadence";
     } else if (recvMs > 4.5 || frameCounterLost > 0) {
         bottleneck = "Network/Wi-Fi";
@@ -523,14 +548,15 @@ std::string StreamingView::buildStatsText() {
         "\nLatency breakdown: recv {:.2f} | dec {:.2f} | qwait {:.2f} | draw {:.2f} ms\n"
         "Draw interval: avg {:.2f} | max {:.2f} ms\n"
         "JIT wait: {} caught | {} timeout | {} slips\n"
-        "Controller: {} | Audio queue: {} ms\n"
+        "Controller: {} | VSync: {} | Audio queue: {} ms\n"
         "Primary bottleneck: {}",
         recvMs, decMs, qwaitMs, drawMs,
         avgDrawMs, maxDrawMs,
         AVFrameHolder::instance().getJitCatchStat(),
         AVFrameHolder::instance().getJitTimeoutStat(),
         AVFrameHolder::instance().getVsyncSlipStat(),
-        controllerTypeName, LiGetPendingAudioDuration(),
+        controllerTypeName, vsyncOn ? "On" : "Off",
+        LiGetPendingAudioDuration(),
         bottleneck);
     return statistics;
 }
@@ -570,6 +596,7 @@ void StreamingView::terminate(bool terminateApp) {
         return;
     terminated = true;
 
+    updateSwapInterval(true);
     setMainThreadPriority(kMenuMainThreadPriority);
     MoonlightInputManager::instance().setRumbleEnabled(false);
     session->stop(terminateApp);
@@ -747,6 +774,7 @@ void StreamingView::onLayout() {
 }
 
 StreamingView::~StreamingView() {
+    updateSwapInterval(true);
     setMainThreadPriority(kMenuMainThreadPriority);
 
     Application::getPlatform()->disableScreenDimming(false);

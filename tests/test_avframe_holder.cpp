@@ -423,6 +423,64 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(g_activeRefs.load() == 0);
 }
 
+static void testUltraLowLatencyVsyncOffFrameDriven() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+    assert(q.isVsyncEnabled());
+    q.setVsyncEnabled(false);
+    assert(!q.isVsyncEnabled());
+
+    // Seed bufferFrame.
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 100);
+    assert(q.pushTransferred(f1));
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 100);
+
+    // 1. Frame pushed after ~3 ms wakes pop() immediately with zero VSync slips.
+    std::atomic<bool> startProducer{false};
+    std::thread producer([&]() {
+        while (!startProducer.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        const auto d =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(3);
+        while (std::chrono::steady_clock::now() < d) {
+            std::this_thread::yield();
+        }
+        AVFrame* f2 = q.acquireWriteFrame();
+        markDecoded(f2, 200);
+        assert(q.pushTransferred(f2));
+    });
+
+    startProducer.store(true, std::memory_order_release);
+    out = q.pop(&consumed);
+    producer.join();
+    assert(out != nullptr && consumed && out->pts == 200);
+    assert(q.getJitCatchStat() >= 1);
+    assert(q.getVsyncSlipStat() == 0);
+
+    // 2. Empty queue times out cleanly after ~16 ms without spinning.
+    const auto t0 = std::chrono::steady_clock::now();
+    out = q.pop(&consumed);
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    assert(out != nullptr && !consumed && out->pts == 200);
+    assert(elapsed >= std::chrono::milliseconds(10));
+    assert(q.getJitTimeoutStat() >= 1);
+    assert(q.getVsyncSlipStat() == 0);
+
+    // vsyncEnabled is preserved across cleanup() and configure().
+    q.cleanup();
+    assert(!q.isVsyncEnabled());
+    q.configure(1, 60, true);
+    assert(!q.isVsyncEnabled());
+    q.setVsyncEnabled(true);
+    assert(q.isVsyncEnabled());
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
 int main() {
     testUltraLowLatencyBurstAndImmediatePresent();
     testUltraLowLatencyNonTransferPush();
@@ -431,6 +489,7 @@ int main() {
     testConcurrentProducerConsumerUltraLowLatency();
     testPushTransferredAndAcquireAndArrivalLookup();
     testUltraLowLatencyJitMicroWait();
+    testUltraLowLatencyVsyncOffFrameDriven();
     std::printf("test_avframe_holder: all tests passed\n");
     return 0;
 }
