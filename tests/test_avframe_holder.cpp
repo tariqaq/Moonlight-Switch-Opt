@@ -348,20 +348,63 @@ static void testUltraLowLatencyJitMicroWait() {
     assert(q.getJitTimeoutStat() == 0);
     assert(q.getAverageQueueWaitMs() >= 0.0);
 
-    // 2. No frame arrives -> times out cleanly (~4 ms) and returns stale bufferFrame.
+    // 2. No frame arrives -> times out cleanly (~6 ms) and returns stale bufferFrame.
     out = q.pop(&consumed);
     assert(out != nullptr && !consumed && out->pts == 200);
     assert(q.getEmptyQueueStat() == 1);
     assert(q.getFakeFrameUsage() == 1);
     assert(q.getJitTimeoutStat() == 1);
 
-    // 3. VSync-slip guard: if >18 ms elapsed since lastLowLatencyPop, skip the
-    // 4 ms JIT wait completely (0 ms wait) so the swapchain catches up.
+    // 3. Stale-Frame Late-Latch: seed a fresh pop so lastLowLatencyPop is now,
+    // push a frame and let it age >7 ms (but <18 ms since lastLowLatencyPop),
+    // then push a fresher frame within the 3 ms late-latch window -> fresher
+    // frame supersedes the stale one.
+    {
+        AVFrame* seed = q.acquireWriteFrame();
+        markDecoded(seed, 250);
+        assert(q.pushTransferred(seed));
+        out = q.pop(&consumed);
+        assert(out != nullptr && consumed && out->pts == 250);
+
+        AVFrame* stale = q.acquireWriteFrame();
+        markDecoded(stale, 300);
+        assert(q.pushTransferred(stale));
+
+        const auto ageDeadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(9);
+        while (std::chrono::steady_clock::now() < ageDeadline) {
+            std::this_thread::yield();
+        }
+
+        std::atomic<bool> startFresh{false};
+        std::thread freshProducer([&]() {
+            while (!startFresh.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            const auto d =
+                std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+            while (std::chrono::steady_clock::now() < d) {
+                std::this_thread::yield();
+            }
+            AVFrame* fresh = q.acquireWriteFrame();
+            markDecoded(fresh, 400);
+            assert(q.pushTransferred(fresh));
+        });
+
+        startFresh.store(true, std::memory_order_release);
+        out = q.pop(&consumed);
+        freshProducer.join();
+        assert(out != nullptr && consumed && out->pts == 400);
+        assert(q.getJitCatchStat() == 2);
+    }
+
+    // 4. VSync-slip guard: if >18 ms elapsed since lastLowLatencyPop, skip the
+    // JIT wait completely (0 ms wait) so the swapchain catches up.
     std::this_thread::sleep_for(std::chrono::milliseconds(22));
     const auto slipStart = std::chrono::steady_clock::now();
     out = q.pop(&consumed);
     const auto slipElapsed = std::chrono::steady_clock::now() - slipStart;
-    assert(out != nullptr && !consumed && out->pts == 200);
+    assert(out != nullptr && !consumed && out->pts == 400);
     assert(slipElapsed < std::chrono::milliseconds(3));
     assert(q.getEmptyQueueStat() == 2);
     assert(q.getVsyncSlipStat() == 1);

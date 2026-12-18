@@ -90,8 +90,6 @@ AVFrame* AVFrameQueue::pushTransferredAndAcquire(AVFrame* item) {
 AVFrame* AVFrameQueue::pop(bool* consumed) {
     std::unique_lock<std::mutex> lock(m_mutex);
 
-    pushesSincePop = 0;
-
     if (consumed) {
         *consumed = false;
     }
@@ -101,39 +99,64 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
     updateDrawIntervalWindowLocked(now);
 
     if (lowLatencyMode) {
-        // Ultra-Low-Latency mode: present the newest decoded frame immediately
-        // on VSync with zero startup buffering or scheduled holds. If NVDEC is
-        // finishing a frame just after VSync, perform a stock-clock-safe
-        // Just-In-Time micro-wait (capped at 4 ms so 4 ms + ~4.5 ms stock GPU
-        // + ~1.5 ms CPU stays well under 16.67 ms). If the previous VSync
-        // already slipped (>18 ms), skip the wait so the swapchain catches up
-        // immediately instead of compounding +16.67 ms slips.
+        // Ultra-Low-Latency mode with Late-Latch VSync Phase Alignment:
+        // - If queue is empty, wait up to 6 ms for NVDEC to finish a frame
+        //   (6 ms + ~4.5 ms stock GPU + ~1.0 ms CPU = 11.5 ms < 16.67 ms).
+        // - If the queued frame is already >7 ms old (phase-locked behind VSync),
+        //   wait up to 3 ms for a fresher frame to supersede it.
+        // - If the previous VSync already slipped (>18 ms), skip waiting so the
+        //   swapchain catches up immediately instead of compounding slips.
         const bool vsyncSlipped =
             lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
             (now - lastLowLatencyPop) > std::chrono::milliseconds(18);
         if (vsyncSlipped) {
             vsyncSlipStat++;
         }
-        if (queue.empty() && bufferFrame != nullptr && !vsyncSlipped) {
-            m_waitingForFrame = true;
-            m_frameReadyCv.wait_for(
-                lock, std::chrono::milliseconds(4),
-                [this] {
-                    return !queue.empty() || !lowLatencyMode ||
-                           bufferFrame == nullptr;
-                });
-            m_waitingForFrame = false;
-            if (!lowLatencyMode) {
-                return bufferFrame;
-            }
-            if (!queue.empty()) {
-                jitCatchStat++;
-                now = std::chrono::steady_clock::now();
-                updateFrameCounterLocked(now);
-            } else {
-                jitTimeoutStat++;
+        if (bufferFrame != nullptr && !vsyncSlipped) {
+            if (queue.empty()) {
+                m_waitingForFrame = true;
+                m_frameReadyCv.wait_for(
+                    lock, std::chrono::milliseconds(6),
+                    [this] {
+                        return !queue.empty() || !lowLatencyMode ||
+                               bufferFrame == nullptr;
+                    });
+                m_waitingForFrame = false;
+                if (!lowLatencyMode) {
+                    pushesSincePop = 0;
+                    return bufferFrame;
+                }
+                if (!queue.empty()) {
+                    jitCatchStat++;
+                    now = std::chrono::steady_clock::now();
+                    updateFrameCounterLocked(now);
+                } else {
+                    jitTimeoutStat++;
+                }
+            } else if (!queuePushTimes.empty() &&
+                       (now - queuePushTimes.front()) > std::chrono::milliseconds(7)) {
+                const size_t initialPushes = pushesSincePop;
+                m_waitingForFrame = true;
+                m_frameReadyCv.wait_for(
+                    lock, std::chrono::milliseconds(3),
+                    [this, initialPushes] {
+                        return pushesSincePop > initialPushes || !lowLatencyMode ||
+                               bufferFrame == nullptr;
+                    });
+                m_waitingForFrame = false;
+                if (!lowLatencyMode) {
+                    pushesSincePop = 0;
+                    return bufferFrame;
+                }
+                if (pushesSincePop > initialPushes) {
+                    jitCatchStat++;
+                    now = std::chrono::steady_clock::now();
+                    updateFrameCounterLocked(now);
+                }
             }
         }
+
+        pushesSincePop = 0;
 
         if (queue.empty()) {
             if (bufferFrame) {
@@ -171,6 +194,8 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         lastLowLatencyPop = now;
         return bufferFrame;
     }
+
+    pushesSincePop = 0;
 
     if (!drawClockStarted) {
         lastDraw = now;

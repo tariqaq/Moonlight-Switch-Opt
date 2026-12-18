@@ -510,7 +510,7 @@ std::string StreamingView::buildStatsText() {
         bottleneck = "Network/Wi-Fi";
     } else if (decMs > 7.5) {
         bottleneck = "NVDEC Decode";
-    } else if (qwaitMs > 8.0) {
+    } else if (qwaitMs > 7.0) {
         bottleneck = "VSync/Queue Wait";
     }
 
