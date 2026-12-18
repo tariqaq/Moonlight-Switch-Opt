@@ -1,103 +1,145 @@
+<div align="center">
+
 # Moonlight-Switch-Opt
 
-**Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream).
+**Ultra-low-latency, image-clarity optimized Moonlight game streaming client for Nintendo Switch 1**
+
+[![Release](https://img.shields.io/github/v/release/tariqaq/Moonlight-Switch-Opt?style=flat-square&color=007ec6)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
+[![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch%201-e60012?style=flat-square&logo=nintendoswitch&logoColor=white)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
+[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1016-switch1)
+[![License](https://img.shields.io/github/license/tariqaq/Moonlight-Switch-Opt?style=flat-square)](LICENSE)
+
+*A Nintendo Switch 1-focused fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream), engineered for minimum input-to-photon latency at stock handheld clocks.*
+
+</div>
+
+---
+
+## Performance & Benchmarks (Nintendo Switch 1 Handheld)
+
+Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultra-Low-Latency pacing):
+
+### Test Hardware Profiles
+
+| Profile | Stream Config | CPU | GPU | RAM |
+| :--- | :--- | :---: | :---: | :---: |
+| **Stock Clocks** | `720p @ 60 FPS`, VSync Off | `1020 MHz` | `307 MHz` | `1331 MHz` |
+| **Overclocked** | `720p @ 60 FPS`, VSync Off | `2091 MHz` | `883 MHz` | `1996 MHz` |
+
+### Measured Latency Results
+
+| Test Scenario | Profile | Arrival-to-Draw | Receive | NVDEC Decode | Queue Wait | Frame Delivery |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Idle** | Stock Clocks | **7.8 ms** | `0.00 ms` | `4.32 ms` | `3.54 ms` | `0 skipped \| 0 lost` |
+| **In-Motion Gameplay** | Stock Clocks | **10.1 ms** | `2.60 ms` | `4.96 ms` | `2.59 ms` | `60 shown \| 0 skipped \| 0 lost` |
+| **In-Motion Gameplay** | Overclocked | **10.3 ms** | `1.93 ms` | `4.86 ms` | `5.50 ms` | `59 shown \| 1 skipped \| 0 lost` |
+| **Screen Tearing Test** | Stock Clocks | **Tear-Free** | — | — | — | Clean vertical bars (Blur Busters TestUFO) |
+
+### Benchmark Screenshots
+
+| Idle — Stock Clocks (`7.8 ms`) | In-Motion — Stock Clocks (`10.1 ms`) |
+| :---: | :---: |
+| ![Idle Stock Clocks](docs/images/idle-stock-clocks.jpg) | ![Motion Stock Clocks](docs/images/motion-stock-clocks.jpg) |
+| **In-Motion — Overclocked (`10.3 ms`)** | **Screen Tearing Test — Stock Clocks (Tear-Free)** |
+| ![Motion Overclocked](docs/images/motion-overclocked.jpg) | ![Screen Tear Stock Clocks](docs/images/screen-tear-stock-clocks.jpg) |
+
+---
 
 ## Key Optimizations (`v1.0.16-switch1`)
 
-- **3-Core Horizon OS Threading & Zero-Malloc Network Pipeline**
-  - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, accurate socket-receive timestamps, reusable FEC recovery workspace & cached Reed-Solomon matrices (`RtpVideoQueue`), and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
-  - Waiting-count-gated `LinkedBlockingQueue` condition variable signaling and thread-local peer-data latches.
-- **Horizon OS System Core (Core 3) Offload**
-  - Host-requested motion gating (`setMotionEventState`): SixAxis/gyro polling and ENet motion UDP packets are disabled unless the host explicitly requests them (eliminating ~120 unnecessary UDP packets/sec and `hid`/`bsd:u` load).
-  - Batched `audren:u` IPCs (`AudrenAudioRenderer`): batches 2x 5 ms Opus packets per `audrvUpdate()` in steady state (~100 IPCs/s vs ~400 IPCs/s), `num_voices = 1`, tightened 25/30 ms jitter caps, and fixed-point volume scaling.
-  - 5x lower idle `ControlRecv` ENet wakeups (`waitTimeMs = 50` on Switch) and 250 ms `waitObjects` timeout in Borealis `SwitchInputManager`.
-  - Standard 1392-byte LAN MTU packet size.
-- **Ultra-Low-Latency Decode & Frame Pacing**
-  - Direct-submit NVDEC (`CAPABILITY_DIRECT_SUBMIT` + `thread_type = 0`): `VideoProc` (Core 2) submits completed frames directly to NVDEC with zero `LinkedBlockingQueue` handoff, zero condvar wake, and zero context switch.
-  - Ultra-Low-Latency frame pacing (`backlog = 1`, default) with **Hysteresis-Guarded JIT VSync Pacing** (`AVFrameHolder`: 5 ms empty-queue JIT micro-wait, 2.5 ms stale-frame catch only when `frameAge >= 12 ms`, >18 ms VSync-slip guard, and clean `AVFrameHolder::cleanup()` on session stop) for rock-solid 60 fps cadence with zero overflow/starvation oscillation at stock clocks.
-  - Optional **VSync** toggle in Settings (On by default): backed by a permanent **3-buffer swapchain** (eliminating runtime swapchain teardown/recreation freezes on disconnect). When turned Off in Ultra-Low-Latency mode, switches seamlessly to **3-buffer Mailbox (`swapInterval = 0`)** with a **20 ms jitter-free frame-driven present** in `AVFrameHolder` to eliminate VSync queue wait entirely (automatically restoring `swapInterval = 1` when opening the in-game overlay, suspending, or ending the stream).
-  - AArch64 NEON/ASM hot paths: 64-byte unrolled `ldp q`/`stp q` + `prfm pldl1keep` packet reassembly in `FFmpegVideoDecoder`, NEON 8-wide `applyVolume()` in `AudrenAudioRenderer`, and direct `cntpct_el0` 19.2 MHz fixed-point timers.
-  - Atomic `AVFrameHolder::pushTransferredAndAcquire()` with reusable `m_staging_frame` in `FFmpegVideoDecoder` (cuts decode-thread mutex locks from 4/frame to 1/frame, 0 on `EAGAIN`).
-  - Pooled refcounted `AVBufferPool` packets in `FFmpegVideoDecoder` eliminating FFmpeg's hidden `av_packet_ref()` per-frame copy, plus thread-safe `VideoDecodeStats` snapshots and single-lock `AVFrameHolderStatsSnapshot` telemetry.
-  - Streaming input polled and transmitted ahead of `session->draw()` to cut input-to-host latency.
-- **Deko3D GPU & Presentation Pipeline**
-  - Double-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()` and single-flush Deko3D submit (cutting Core 3 `nvdrv` GPU submit ioctls in half).
-  - 1-pass Deko3D Clarity pipeline (vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding) and 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space `textureGather` EASU with edge-aligned chroma + vectorized RCAS + triangular-PDF IGN debanding).
-  - Enhanced Stream Statistics HUD with live latency breakdown (`recv | dec | qwait | draw`), draw interval cadence (`avg | max`), JIT wait / VSync-slip counters, and automatic primary bottleneck classification.
-  - Static one-time UBO uploads, NanoVG/Box fast-path during active streaming, and `-fno-math-errno -fno-trapping-math` Release builds.
-- **Input & Controller Reliability**
-  - Configurable **Controller Type** setting (**Xbox** default for Xbox button prompts via `LI_CTYPE_XBOX`, or **PlayStation (Gyro)** via `LI_CTYPE_PS` with SixAxis motion).
-  - Fixed rejoin dead-controls bug: exiting Moonlight without terminating the host game and rejoining no longer sends `activeGamepadMask = 0` (keeping Sunshine/ViGEmBus virtual controllers alive).
-  - Zero-allocation touch tracking (`std::array`) and hoisted per-frame controller/combo polling.
+### Networking & 3-Core Threading
+- **Zero-Malloc SPSC Packet Pipeline**: Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and accurate socket-receive timestamps.
+- **Adaptive `MSG_DONTWAIT` Burst Draining**: Eliminates wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi links.
+- **Reusable FEC Workspace**: Preallocated FEC pointer/marker arrays and cached Reed-Solomon matrices (`RtpVideoQueue`) eliminate per-recovery heap allocations and GF(256) matrix regeneration spikes under packet loss.
+- **Low-Contention Signaling**: Waiting-count-gated `LinkedBlockingQueue` condition variables and thread-local peer-data latches.
 
-## Installing (Nintendo Switch 1)
+### Horizon OS System Core (Core 3) Offload
+- **Host-Requested Motion Gating**: SixAxis/gyro polling and ENet motion UDP packets stay disabled unless explicitly requested by the host (eliminating ~120 unnecessary UDP packets/sec and `hid`/`bsd:u` load).
+- **Batched `audren:u` Audio IPCs**: Batches 2x 5 ms Opus packets per `audrvUpdate()` in steady state (~100 IPCs/s vs ~400 IPCs/s), `num_voices = 1`, tightened 25/30 ms jitter caps, and NEON 8-wide fixed-point volume scaling.
+- **Reduced Idle Wakeups**: 5x lower idle `ControlRecv` ENet wakeups (`waitTimeMs = 50` on Switch) and 250 ms `waitObjects` timeout in Borealis `SwitchInputManager`.
 
-1. Download the latest `Moonlight-Switch-Opt` release from [GitHub Releases](https://github.com/tariqaq/Moonlight-Switch-Opt/releases).
+### Ultra-Low-Latency Decode & Frame Pacing
+- **Direct-Submit NVDEC**: `CAPABILITY_DIRECT_SUBMIT` + `thread_type = 0` submits completed frames directly from `VideoProc` (Core 2) to NVDEC with zero queue handoff or context switch.
+- **Zero-Copy FFmpeg Bitstream Pool**: Pooled reference-counted `AVBufferPool` packets eliminate FFmpeg's hidden `av_packet_ref()` per-frame copy, paired with atomic `AVFrameHolder::pushTransferredAndAcquire()` and a reusable staging `AVFrame`.
+- **Hysteresis-Guarded JIT VSync & 3-Buffer Mailbox**:
+  - **VSync On (Default)**: 5 ms empty-queue JIT micro-wait, 2.5 ms stale-frame catch (`frameAge >= 12 ms`), and >18 ms VSync-slip guard for rock-solid 60 FPS cadence at stock clocks.
+  - **VSync Off (Optional)**: Backed by a permanent **3-buffer swapchain** (`FRAMEBUFFERS_COUNT = 3`) with zero runtime swapchain teardown on disconnect; switches seamlessly to **3-buffer Mailbox (`swapInterval = 0`)** with a **20 ms jitter-free frame-driven present**, automatically restoring `swapInterval = 1` on overlay, sleep, or disconnect.
+- **AArch64 NEON / ASM Hot Paths**: 64-byte unrolled `ldp q`/`stp q` + `prfm pldl1keep` NAL reassembly, NEON audio volume scaling, and direct `cntpct_el0` 19.2 MHz fixed-point timers.
+
+### Deko3D GPU, Clarity & Telemetry
+- **Overlapped Present & Single-Flush Submit**: Permanent triple-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()`, single-flush Deko3D submission, static one-time UBO uploads, and NanoVG/Box fast-path during active streaming.
+- **1-Pass Clarity & 2-Pass FSR 1.0**: Vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding, and optional 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space EASU + vectorized RCAS).
+- **Coherent Stream Statistics HUD**: Thread-safe `VideoDecodeStats` and single-lock `AVFrameHolderStatsSnapshot` displaying live latency breakdown (`recv | dec | qwait | draw`), draw interval cadence, JIT/slip counters, VSync mode, and automatic bottleneck classification.
+
+### Input & Controller Reliability
+- **Input-Before-Draw**: Controller HID polling and packet transmission run ahead of `session->draw()` so input is never delayed behind video frame waits.
+- **Selectable Controller Type**: **Xbox** default (`LI_CTYPE_XBOX`) for standard Xbox button prompts, or **PlayStation (Gyro)** (`LI_CTYPE_PS`) with SixAxis motion support.
+- **Rejoin Controller Fix**: Exiting Moonlight without terminating the host game no longer sends `activeGamepadMask = 0`, keeping Sunshine/ViGEmBus virtual controllers alive on reconnect.
+
+---
+
+## Installation (Nintendo Switch 1)
+
+1. Download the latest `Moonlight-Switch.nro` from [GitHub Releases](https://github.com/tariqaq/Moonlight-Switch-Opt/releases).
 2. Copy `Moonlight-Switch.nro` to `sdmc:/switch/moonlight/Moonlight-Switch.nro`.
-3. Launch **hbmenu** via **Title Redirection** (hold `R` while launching a game) for full RAM access.
+3. Launch **hbmenu** via **Title Redirection** (hold `R` while launching any installed title) for full RAM access.
 4. Launch **Moonlight-Switch-Opt**.
 
 > [!TIP]
-> For high-bitrate 1080p60 streaming, overclocking CPU/GPU/RAM with [sys-clk](https://github.com/retronx-team/sys-clk) can provide extra headroom.
+> Stock clocks deliver ~10 ms in-motion latency at 720p60. For high-bitrate 1080p60 docked streaming, overclocking CPU/GPU/RAM with [sys-clk](https://github.com/retronx-team/sys-clk) provides additional headroom.
+
+---
 
 ## Recommended Settings (Switch 1)
 
-- **Codec:** HEVC (H.265) for best quality-per-bitrate on Switch 1 NVDEC.
-- **Frame Pacing:** Ultra-Low-Latency (default) for minimum input-to-photon delay, or Smooth (Buffered) on noisy Wi-Fi.
-- **Stream Encryption:** Off on trusted local LAN (default) to avoid per-packet software AES-GCM CPU overhead; pairing, control, and input remain encrypted.
-- **Audio:** Stereo (48 kHz Opus).
+| Setting | Recommended Value | Notes |
+| :--- | :--- | :--- |
+| **Codec** | `HEVC (H.265)` | Best quality-per-bitrate on Switch 1 NVDEC |
+| **Frame Pacing** | `Ultra-Low-Latency` | Minimum input-to-photon latency (use `Smooth` on noisy Wi-Fi) |
+| **VSync** | `Off` (Lowest Latency) / `On` (Default) | `Off` uses 3-buffer Mailbox (`swapInterval = 0`) with tear-free output |
+| **Controller Type** | `Xbox` | Use `PlayStation (Gyro)` if you need SixAxis motion controls |
+| **Stream Encryption** | `Off` (Trusted LAN) | Avoids per-packet software AES-GCM CPU overhead; control/input remain encrypted |
+| **Audio** | `Stereo (48 kHz Opus)` | Lowest Audren IPC overhead |
+
+---
 
 ## Controls
 
-### Mouse
-- **Touchscreen:** Move cursor, tap to left-click, 2-finger drag to scroll.
-- While touching the screen, `ZR` / `ZL` act as left / right mouse buttons and `L` / `R` sticks act as scroll wheels.
-- USB mice are also supported.
+- **Gamepad**: Switch controllers map as Xbox 360 (`A`/`B` and `X`/`Y` swapped) by default; customizable in Settings. Supports up to 5 controllers and single Joy-Con mode.
+- **SixAxis (Gyro & Accelerometer)**: Select **PlayStation (Gyro)** in Settings and configure Sunshine to emulate a DS4 controller (Player 1). Activates automatically only when requested by the host.
+- **Mouse**: Move cursor via touchscreen, tap to left-click, 2-finger drag to scroll. While touching the screen, `ZR`/`ZL` act as left/right mouse buttons and `L`/`R` sticks scroll. USB mice are supported.
+- **Keyboard**: Tap **3 fingers** on the touchscreen to toggle the on-screen keyboard. USB keyboards are supported.
+- **In-Game Overlay**: Press **`-` + `+`** simultaneously (or hold `ESC` on a keyboard). Key combo and hold duration are configurable in Settings.
 
-### Keyboard
-- Tap **3 fingers** on the touchscreen to toggle the on-screen keyboard.
-- USB keyboards are also supported.
-
-### Gamepad
-- By default, Switch gamepads map as Xbox 360 (`A`/`B` and `X`/`Y` swapped); button mapping is configurable in Settings.
-- Up to 5 gamepads (including handheld mode) and single Joy-Con mode are supported.
-
-### SixAxis (Gyro & Accelerometer)
-- Configure Sunshine to emulate a **DS4 / PlayStation** controller to use Gyro and Accelerometer (Player 1). Motion streaming activates automatically only when requested by the host.
-
-### Ingame Overlay
-- Press **`-` + `+`** simultaneously (or hold `ESC` on a keyboard) to open the in-game overlay.
-- Key combination and hold duration are configurable in Settings.
+---
 
 ## NSP Forwarder
 
-Moonlight-Switch-Opt supports NSP forwarders to launch a favorite game directly. Add the game to your **Favorites** list first, or generate a forwarder with the [NSP Forwarder Generator](https://nsp-forwarder.vercel.app/moonlight).
+Add a game to your **Favorites** list first, or generate a forwarder using the [NSP Forwarder Generator](https://nsp-forwarder.vercel.app/moonlight).
 
-### Manual Arguments
-Pass the following arguments to `Moonlight-Switch.nro`:
-- `--ip` — IP address of your host PC
-- `--appid` — App ID from your Favorites list (stored in `sdmc:/switch/moonlight/settings.json`)
-- `--appname` — App name (without spaces)
-
-Example:
+Manual launch arguments for `Moonlight-Switch.nro`:
 ```text
 --ip=192.168.1.101 --appid=1233211234 --appname=Steam
 ```
 
+---
+
 ## Building for Nintendo Switch 1
 
-### Local Build (devkitPro / devkitA64)
-Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) with `switch-dev` and required Switch portlibs, then configure and build using the `switch1` CMake preset (`ccache` and LTO are automatically enabled when available):
+### Local Build (`devkitPro` / `devkitA64`)
+Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) with `switch-dev` and required Switch portlibs, then configure and build with the `switch1` CMake preset (`ccache` and LTO are automatically enabled when available):
 
 ```bash
 git clone https://github.com/tariqaq/Moonlight-Switch-Opt.git --recursive
 cd Moonlight-Switch-Opt
-cmake --preset switch1
-cmake --build --preset switch1
+cmake --preset switch1 -G Ninja
+cmake --build --preset switch1 --parallel
 ```
 
 ### CI Builds
-GitHub Actions builds the Switch 1 `.nro` release automatically using the `devkitpro/devkita64` toolchain and runs the host C++20 and Python regression test suites.
+GitHub Actions builds the Switch 1 `.nro` release using the `devkitpro/devkita64` toolchain and runs the host C++20 and Python regression test suites.
+
+---
 
 ## Credits
 
