@@ -271,6 +271,17 @@ SettingsTab::SettingsTab() {
     pcAudio->init("settings/paop"_i18n, Settings::instance().play_audio(),
                   [](bool value) { Settings::instance().set_play_audio(value); });
 
+    controllerTypeSelector->init(
+        "settings/controller_type"_i18n,
+        {"settings/controller_type_xbox"_i18n,
+         "settings/controller_type_playstation"_i18n},
+        static_cast<int>(Settings::instance().controller_type()),
+        [](int selected) {
+            Settings::instance().set_controller_type(
+                static_cast<ControllerType>(selected));
+            Settings::instance().save();
+        });
+
     swapUi->init("settings/swap_ui"_i18n, Settings::instance().swap_ui_keys(),
                  [](bool value) {
                      Settings::instance().set_swap_ui_keys(value);

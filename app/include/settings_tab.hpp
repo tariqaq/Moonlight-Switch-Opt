@@ -34,6 +34,7 @@ class SettingsTab : public brls::Box {
     BRLS_BIND(brls::BooleanCell, streamEncryption, "stream_encryption");
     BRLS_BIND(brls::BooleanCell, optimal, "optimal");
     BRLS_BIND(brls::BooleanCell, pcAudio, "pcAudio");
+    BRLS_BIND(brls::SelectorCell, controllerTypeSelector, "controller_type");
     BRLS_BIND(brls::BooleanCell, swapUi, "swap_ui");
     BRLS_BIND(brls::DetailCell, swapGame, "swap_game");
     BRLS_BIND(brls::DetailCell, halfconMapping, "halfcon_mapping");

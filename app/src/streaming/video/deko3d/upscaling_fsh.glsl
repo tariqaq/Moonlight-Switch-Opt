@@ -57,7 +57,9 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     float maxCh = max(rgb.r, max(rgb.g, rgb.b));
     float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
-    rgb += (strength * (1.0 / 255.0)) * (noise - 0.5) * blackGuard;
+    float t = noise * 2.0 - 1.0;
+    t = sign(t) * (1.0 - sqrt(1.0 - abs(t)));
+    rgb += (strength * (0.5 / 255.0)) * t * blackGuard;
     return rgb;
 }
 
@@ -90,31 +92,13 @@ void FsrEasuTapF(
 void FsrEasuSetF(
     inout vec2 dir,
     inout float len,
-    vec2 pp,
-    bool biS,
-    bool biT,
-    bool biU,
-    bool biV,
+    float w,
     float lA,
     float lB,
     float lC,
     float lD,
     float lE)
 {
-    float w = 0.0;
-    if (biS) {
-        w = (1.0 - pp.x) * (1.0 - pp.y);
-    }
-    if (biT) {
-        w = pp.x * (1.0 - pp.y);
-    }
-    if (biU) {
-        w = (1.0 - pp.x) * pp.y;
-    }
-    if (biV) {
-        w = pp.x * pp.y;
-    }
-
     float dc = lD - lC;
     float cb = lC - lB;
     float lenX = max(abs(dc), abs(cb));
@@ -166,10 +150,14 @@ void FsrEasuF(out vec3 pix, uvec2 ip, uvec4 con0, uvec4 con1, uvec4 con2, uvec4 
 
     vec2 dir = vec2(0.0);
     float len = 0.0;
-    FsrEasuSetF(dir, len, pp, true, false, false, false, bL, eL, fL, gL, jL);
-    FsrEasuSetF(dir, len, pp, false, true, false, false, cL, fL, gL, hL, kL);
-    FsrEasuSetF(dir, len, pp, false, false, true, false, fL, iL, jL, kL, nL);
-    FsrEasuSetF(dir, len, pp, false, false, false, true, gL, jL, kL, lL, oL);
+    float wS = (1.0 - pp.x) * (1.0 - pp.y);
+    float wT = pp.x * (1.0 - pp.y);
+    float wU = (1.0 - pp.x) * pp.y;
+    float wV = pp.x * pp.y;
+    FsrEasuSetF(dir, len, wS, bL, eL, fL, gL, jL);
+    FsrEasuSetF(dir, len, wT, cL, fL, gL, hL, kL);
+    FsrEasuSetF(dir, len, wU, fL, iL, jL, kL, nL);
+    FsrEasuSetF(dir, len, wV, gL, jL, kL, lL, oL);
 
     vec2 dir2 = dir * dir;
     float dirR = dir2.x + dir2.y;
@@ -206,6 +194,21 @@ void FsrEasuF(out vec3 pix, uvec2 ip, uvec4 con0, uvec4 con1, uvec4 con2, uvec4 
     float yOut = min(max4, max(min4, aY * ARcpF1(aW)));
     vec2 chromaUv = (fp + pp + vec2(0.5)) * invSize;
     vec2 cbcr = texture(plane1, chromaUv).rg;
+
+    // Lightweight luma-guided edge-aligned chroma gated by EASU edge strength
+    // (reuses already-fetched jL, kL, gL, fL with zero extra luma fetches).
+    float edgeBlend = smoothstep(0.05, 0.25, len);
+    if (edgeBlend > 0.001) {
+        vec4 cb = textureGather(plane1, chromaUv, 0);
+        vec4 cr = textureGather(plane1, chromaUv, 1);
+        vec4 dy = vec4(jL, kL, gL, fL) - vec4(yOut);
+        vec4 bil = vec4(wU, wV, wT, wS);
+        vec4 wVec = bil / (vec4(0.004) + dy * dy);
+        vec2 chromaEdge = vec2(dot(cb, wVec), dot(cr, wVec)) /
+                          max(dot(wVec, vec4(1.0)), 1e-5);
+        cbcr = mix(cbcr, chromaEdge, edgeBlend);
+    }
+
     vec3 yuv = vec3(yOut, cbcr.x, cbcr.y) - u.offset_pad.xyz;
     pix = clamp(u.yuvmat * yuv, 0.0, 1.0);
 }

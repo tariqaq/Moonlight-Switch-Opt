@@ -26,7 +26,9 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     float maxCh = max(rgb.r, max(rgb.g, rgb.b));
     float blackGuard = smoothstep(0.0, 2.0 / 255.0, maxCh);
     float noise = interleavedGradientNoise(gl_FragCoord.xy);
-    rgb += (strength * (1.0 / 255.0)) * (noise - 0.5) * blackGuard;
+    float t = noise * 2.0 - 1.0;
+    t = sign(t) * (1.0 - sqrt(1.0 - abs(t)));
+    rgb += (strength * (0.5 / 255.0)) * t * blackGuard;
     return rgb;
 }
 
@@ -85,7 +87,7 @@ vec2 sampleEdgeAlignedChroma(vec2 uv, float yRef, float localContrast, float chr
     vec2 chromaBilinear = texture(plane1, uv).rg;
 
     // Coherent warp skip on flat surfaces (sky, walls, gradients): zero extra taps.
-    float edgeBlend = smoothstep(0.02, 0.07, localContrast) * chromaSharpness;
+    float edgeBlend = smoothstep(0.015, 0.055, localContrast) * chromaSharpness;
     if (edgeBlend <= 0.001) {
         return chromaBilinear;
     }
@@ -103,27 +105,27 @@ vec2 sampleEdgeAlignedChroma(vec2 uv, float yRef, float localContrast, float chr
     vec2 uv11 = (cBase + vec2(1.5, 1.5)) * invChromaSize;
 
     // Bilinear sample of plane0 at chroma texel center == exact 2x2 luma mean.
-    float dy00 = texture(plane0, uv00).r - yRef;
-    float dy10 = texture(plane0, uv10).r - yRef;
-    float dy01 = texture(plane0, uv01).r - yRef;
-    float dy11 = texture(plane0, uv11).r - yRef;
+    // Order matches GLSL textureGather: x=(0,1), y=(1,1), z=(1,0), w=(0,0).
+    vec4 dy = vec4(texture(plane0, uv01).r,
+                   texture(plane0, uv11).r,
+                   texture(plane0, uv10).r,
+                   texture(plane0, uv00).r) - vec4(yRef);
 
     // Tighter sigma in Crisp mode (chromaSharpness == 1.0), gentler in Balanced (0.65).
     float eps = mix(0.010, 0.0025, chromaSharpness);
 
-    float w00 = ((1.0 - f.x) * (1.0 - f.y)) / (eps + dy00 * dy00);
-    float w10 = (f.x         * (1.0 - f.y)) / (eps + dy10 * dy10);
-    float w01 = ((1.0 - f.x) * f.y        ) / (eps + dy01 * dy01);
-    float w11 = (f.x         * f.y        ) / (eps + dy11 * dy11);
+    vec4 bil = vec4((1.0 - f.x) * f.y,
+                    f.x         * f.y,
+                    f.x         * (1.0 - f.y),
+                    (1.0 - f.x) * (1.0 - f.y));
+    vec4 wVec = bil / (vec4(eps) + dy * dy);
 
     vec2 uvGather = (cBase + vec2(1.0)) * invChromaSize;
     vec4 cb = textureGather(plane1, uvGather, 0);
     vec4 cr = textureGather(plane1, uvGather, 1);
 
-    // GLSL textureGather order: x=(0,1), y=(1,1), z=(1,0), w=(0,0)
-    vec4 wVec = vec4(w01, w11, w10, w00);
     vec2 chromaEdge = vec2(dot(cb, wVec), dot(cr, wVec)) /
-                      max(w00 + w10 + w01 + w11, 1e-5);
+                      max(dot(wVec, vec4(1.0)), 1e-5);
 
     return mix(chromaBilinear, chromaEdge, edgeBlend);
 }
@@ -190,8 +192,8 @@ void main()
             float distToBound = min(mn, 1.0 - mx);
             float amp = sqrt(clamp(distToBound / max(mx, 1e-4), 0.0, 1.0));
 
-            // Negative lobe capped at RCAS limit (0.1875) and strictly clamped to [mn, mx].
-            float w = -0.1875 * u.clarity_ctrl.x * amp * noiseGate * ringingSuppress;
+            // Negative lobe capped at -0.20 and strictly clamped to [mn, mx].
+            float w = -0.20 * u.clarity_ctrl.x * amp * noiseGate * ringingSuppress;
             float ySharpN = (yCN + w * (yNN + ySN + yWN + yEN)) / (1.0 + 4.0 * w);
             ySharpN = clamp(ySharpN, mn, mx);
 

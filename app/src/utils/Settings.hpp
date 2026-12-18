@@ -27,6 +27,8 @@ enum class ClarityMode : int { OFF = 0, BALANCED = 1, CRISP = 2 };
 
 enum class FramePacingMode : int { ULTRA_LOW_LATENCY = 0, SMOOTH = 1 };
 
+enum class ControllerType : int { XBOX = 0, PLAYSTATION = 1 };
+
 struct KeyMappingLayout {
     std::string title;
     bool editable;
@@ -223,6 +225,13 @@ class Settings : public Singleton<Settings> {
     void set_swap_ui_keys(bool swap_ui_keys) { m_swap_ui_keys = swap_ui_keys; }
     [[nodiscard]] bool swap_ui_keys() const { return m_swap_ui_keys; }
 
+    [[nodiscard]] ControllerType controller_type() const { return m_controller_type; }
+    void set_controller_type(ControllerType type) {
+        m_controller_type = (type == ControllerType::PLAYSTATION)
+                                ? ControllerType::PLAYSTATION
+                                : ControllerType::XBOX;
+    }
+
     void set_swap_joycon_stick_to_dpad(bool value) { m_swap_joycon_stick_to_dpad = value; }
     [[nodiscard]] bool swap_joycon_stick_to_dpad() const { return m_swap_joycon_stick_to_dpad; }
 
@@ -322,6 +331,7 @@ class Settings : public Singleton<Settings> {
     bool m_write_log = false;
     StreamStatsMode m_stream_stats_mode = StreamStatsMode::OFF;
     bool m_swap_ui_keys = false;
+    ControllerType m_controller_type = ControllerType::XBOX;
     bool m_swap_joycon_stick_to_dpad = false;
     bool m_touchscreen_mouse_mode = false;
     bool m_swap_mouse_keys = false;

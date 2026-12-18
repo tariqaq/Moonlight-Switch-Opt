@@ -96,6 +96,9 @@
                 title="@i18n/settings/keys"
                 paddingTop="60"/>
 
+            <brls:SelectorCell
+                id="controller_type"/>
+
             <brls:BooleanCell
                 id="swap_ui"/>
 

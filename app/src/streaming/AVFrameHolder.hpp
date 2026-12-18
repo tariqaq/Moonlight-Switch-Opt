@@ -55,6 +55,12 @@ public:
     [[nodiscard]] size_t getLocalClockPacedFrameStat() const;
     [[nodiscard]] size_t getPlayoutResyncStat() const;
     [[nodiscard]] double getEstimatedSourceFps() const;
+    [[nodiscard]] double getAverageQueueWaitMs() const;
+    [[nodiscard]] double getAverageDrawIntervalMs() const;
+    [[nodiscard]] double getMaxDrawIntervalMs() const;
+    [[nodiscard]] size_t getJitCatchStat() const;
+    [[nodiscard]] size_t getJitTimeoutStat() const;
+    [[nodiscard]] size_t getVsyncSlipStat() const;
 
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival);
     [[nodiscard]] FrameCounter frameCounter() const;
@@ -69,6 +75,9 @@ private:
     void resetArrivalRateEstimatorLocked();
     void trimToPlayoutWindowLocked();
     void updateFrameCounterLocked(std::chrono::steady_clock::time_point now);
+    void updateDrawIntervalWindowLocked(std::chrono::steady_clock::time_point now);
+    void recordQueueWaitLocked(std::chrono::steady_clock::time_point pushTime,
+                               std::chrono::steady_clock::time_point popTime);
     void countPresentedLocked(const AVFrame* frame, std::chrono::steady_clock::time_point now);
 
     struct Arrival {
@@ -87,6 +96,7 @@ private:
     size_t configuredCapacityLimit = 0;
     bool lowLatencyMode = true;
     std::queue<AVFrame*> queue;
+    std::queue<std::chrono::steady_clock::time_point> queuePushTimes;
     std::queue<AVFrame*> freeQueue;
     AVFrame* bufferFrame = nullptr;
     bool transferOwnership = false;
@@ -120,6 +130,18 @@ private:
     size_t maxPushBurstStat = 0;
     size_t localClockPacedFrameStat = 0;
     size_t playoutResyncStat = 0;
+    size_t jitCatchStat = 0;
+    size_t jitTimeoutStat = 0;
+    size_t vsyncSlipStat = 0;
+    double avgQueueWaitMs = 0.0;
+    bool hasQueueWaitSample = false;
+    std::chrono::steady_clock::time_point lastPopTimestamp{};
+    std::chrono::steady_clock::time_point drawWindowStart{};
+    double drawWindowSumMs = 0.0;
+    size_t drawWindowCount = 0;
+    double drawWindowMaxMs = 0.0;
+    double lastAvgDrawIntervalMs = 0.0;
+    double lastMaxDrawIntervalMs = 0.0;
 };
 
 #ifndef AVFRAME_HOLDER_TEST_STUBS
@@ -184,6 +206,12 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getFrameQueueLocalClockPacedFrameStat() const { return m_frame_queue.getLocalClockPacedFrameStat(); }
     [[nodiscard]] size_t getFrameQueuePlayoutResyncStat() const { return m_frame_queue.getPlayoutResyncStat(); }
     [[nodiscard]] double getFrameQueueEstimatedSourceFps() const { return m_frame_queue.getEstimatedSourceFps(); }
+    [[nodiscard]] double getAverageQueueWaitMs() const { return m_frame_queue.getAverageQueueWaitMs(); }
+    [[nodiscard]] double getAverageDrawIntervalMs() const { return m_frame_queue.getAverageDrawIntervalMs(); }
+    [[nodiscard]] double getMaxDrawIntervalMs() const { return m_frame_queue.getMaxDrawIntervalMs(); }
+    [[nodiscard]] size_t getJitCatchStat() const { return m_frame_queue.getJitCatchStat(); }
+    [[nodiscard]] size_t getJitTimeoutStat() const { return m_frame_queue.getJitTimeoutStat(); }
+    [[nodiscard]] size_t getVsyncSlipStat() const { return m_frame_queue.getVsyncSlipStat(); }
 
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival) {
         m_frame_queue.recordArrival(pts, arrival);

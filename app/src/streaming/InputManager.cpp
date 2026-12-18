@@ -22,8 +22,10 @@ constexpr uint32_t SUPPORTED_BUTTONS =
     A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG |
     RIGHT_FLAG | LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG |
     RS_CLK_FLAG | SPECIAL_FLAG;
-constexpr uint16_t CONTROLLER_CAPABILITIES =
+constexpr uint16_t CONTROLLER_CAPABILITIES_XBOX =
     LI_CCAP_RUMBLE | LI_CCAP_TRIGGER_RUMBLE;
+constexpr uint16_t CONTROLLER_CAPABILITIES_PS =
+    LI_CCAP_RUMBLE | LI_CCAP_TRIGGER_RUMBLE | LI_CCAP_ACCEL | LI_CCAP_GYRO;
 
 float applyStickScrollDeadzone(float axis, float configuredDeadzone) {
     float deadzone = std::fmax(STICK_SCROLL_DEADZONE, configuredDeadzone);
@@ -632,15 +634,21 @@ void MoonlightInputManager::handleControllers(bool specialKey) {
         }
     }
 
+    const bool usePlayStation =
+        Settings::instance().controller_type() == ControllerType::PLAYSTATION;
+    const uint8_t controllerType = usePlayStation ? LI_CTYPE_PS : LI_CTYPE_XBOX;
+    const uint16_t controllerCapabilities =
+        usePlayStation ? CONTROLLER_CAPABILITIES_PS : CONTROLLER_CAPABILITIES_XBOX;
+
     for (int i = 0; i < GAMEPADS_MAX; i++) {
         const short bit = 1 << i;
         const bool present = mask & bit;
         const bool announced = announcedControllers & bit;
 
         if (present && !announced) {
-            if (LiSendControllerArrivalEvent(i, mask, LI_CTYPE_XBOX,
+            if (LiSendControllerArrivalEvent(i, mask, controllerType,
                                              SUPPORTED_BUTTONS,
-                                             CONTROLLER_CAPABILITIES) == 0) {
+                                             controllerCapabilities) == 0) {
                 announcedControllers |= bit;
                 lastGamepadStates[i] = {};
                 Logger::info("StreamingView: player {} arrived, mask {:#x}", i + 1, mask);

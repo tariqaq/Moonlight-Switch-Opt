@@ -10,7 +10,7 @@
         "guide": "Guide"
     },
     "about": {
-        "about": "Moonlight-Switch-Opt is a Nintendo Switch 1 low-latency and clarity-optimized game streaming client by Mystic99K, based on XITRIX's Moonlight-Switch and Moonlight-Common-C",
+        "about": "Moonlight-Switch-Opt is a Nintendo Switch 1 low-latency and clarity-optimized game streaming client, based on XITRIX's Moonlight-Switch and Moonlight-Common-C",
         "link_gbatemp": "GbaTemp Page",
         "link_github": "GitHub Page",
         "link_patreon": "Patreon Page",
@@ -23,7 +23,7 @@
         "thanks_5": " Everyone involved into app development",
         "thanks_6": " You, for using my homebrew!",
         "title": "About",
-        "version": "Moonlight-Switch-Opt v{} by Mystic99K"
+        "version": "Moonlight-Switch-Opt v{}"
     },
     "add_host": {
         "connect": "Connect",
@@ -207,7 +207,10 @@
         "video_bitrate": "Video bitrate",
         "video_codec": "Video codec",
         "volume_amplification": "Allow volume amplification",
-        "zero_threads": "0 (No use threads)"
+        "zero_threads": "0 (No use threads)",
+        "controller_type": "Controller type",
+        "controller_type_xbox": "Xbox",
+        "controller_type_playstation": "PlayStation (Gyro)"
     },
     "streaming": {
         "connection": "Connection",

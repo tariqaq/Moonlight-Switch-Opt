@@ -497,6 +497,41 @@ std::string StreamingView::buildStatsText() {
         AVFrameHolder::instance().getFrameQueueSize(),
         AVFrameHolder::instance().getFrameQueueTargetDepth(),
         AVFrameHolder::instance().getFrameQueueCapacity());
+    const double recvMs = stats->video_decode_stats.current_receive_time;
+    const double decMs = stats->video_decode_stats.current_decoding_time;
+    const double qwaitMs = AVFrameHolder::instance().getAverageQueueWaitMs();
+    const double drawMs = stats->video_render_stats.rendering_time;
+    const double avgDrawMs = AVFrameHolder::instance().getAverageDrawIntervalMs();
+    const double maxDrawMs = AVFrameHolder::instance().getMaxDrawIntervalMs();
+    const char* bottleneck = "None (Balanced)";
+    if (maxDrawMs > 19.0 || avgDrawMs > 17.5) {
+        bottleneck = "GPU/Draw Cadence";
+    } else if (recvMs > 4.5 || frameCounterLost > 0) {
+        bottleneck = "Network/Wi-Fi";
+    } else if (decMs > 7.5) {
+        bottleneck = "NVDEC Decode";
+    } else if (qwaitMs > 8.0) {
+        bottleneck = "VSync/Queue Wait";
+    }
+
+    const char* controllerTypeName =
+        Settings::instance().controller_type() == ControllerType::PLAYSTATION
+            ? "PlayStation (Gyro)"
+            : "Xbox";
+
+    statistics += fmt::format(
+        "\nLatency breakdown: recv {:.2f} | dec {:.2f} | qwait {:.2f} | draw {:.2f} ms\n"
+        "Draw interval: avg {:.2f} | max {:.2f} ms\n"
+        "JIT wait: {} caught | {} timeout | {} slips\n"
+        "Controller: {} | Audio queue: {} ms\n"
+        "Primary bottleneck: {}",
+        recvMs, decMs, qwaitMs, drawMs,
+        avgDrawMs, maxDrawMs,
+        AVFrameHolder::instance().getJitCatchStat(),
+        AVFrameHolder::instance().getJitTimeoutStat(),
+        AVFrameHolder::instance().getVsyncSlipStat(),
+        controllerTypeName, LiGetPendingAudioDuration(),
+        bottleneck);
     return statistics;
 }
 

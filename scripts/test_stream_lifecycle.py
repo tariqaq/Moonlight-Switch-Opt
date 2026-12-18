@@ -178,10 +178,12 @@ CONTROLLERS = r"""
 #include <mutex>
 #include <optional>
 #include <thread>
-constexpr int GAMEPADS_MAX=5,LI_CTYPE_UNKNOWN=0,LI_CTYPE_XBOX=1;
+constexpr int GAMEPADS_MAX=5,LI_CTYPE_UNKNOWN=0,LI_CTYPE_XBOX=1,LI_CTYPE_PS=2;
 constexpr uint8_t LI_MOTION_TYPE_ACCEL=1,LI_MOTION_TYPE_GYRO=2;
 constexpr uint32_t SUPPORTED_BUTTONS=0x7FF;
-constexpr uint16_t CONTROLLER_CAPABILITIES=7;
+constexpr uint16_t CONTROLLER_CAPABILITIES_XBOX=3;
+constexpr uint16_t CONTROLLER_CAPABILITIES_PS=0x33;
+enum class ControllerType : int { XBOX = 0, PLAYSTATION = 1 };
 static unsigned connectedMask=1;
 static int arrivals=0,states=0,removals=0,failArrival=0;
 static bool motionSensorsEnabled=false;
@@ -225,6 +227,7 @@ struct Settings {
     static Settings& instance() { static Settings settings; return settings; }
     float get_rumble_force() const { return 1.0f; }
     bool swap_joycon_stick_to_dpad() const { return false; }
+    ControllerType controller_type() const { return ControllerType::XBOX; }
     const KeyComboOptions& overlay_options() const { static KeyComboOptions o; return o; }
     const KeyComboOptions& mouse_input_options() const { static KeyComboOptions o; return o; }
     const KeyComboOptions& disconnect_options() const { static KeyComboOptions o; return o; }

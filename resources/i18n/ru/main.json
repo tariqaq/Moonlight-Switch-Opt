@@ -23,7 +23,7 @@
         "thanks_5": " Всем, кто принимал участие в разработке данного приложения",
         "thanks_6": " Вам, за то что используете моё Homebrew",
         "title": "О программе",
-        "version": "Moonlight-Switch-Opt v{} by Mystic99K"
+        "version": "Moonlight-Switch-Opt v{}"
     },
     "add_host": {
         "connect": "Подключиться",

@@ -1,8 +1,8 @@
 # Moonlight-Switch-Opt
 
-**Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream) by **Mystic99K**.
+**Moonlight-Switch-Opt** is a Nintendo Switch 1-focused, low-latency and image-clarity optimized fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream).
 
-## Key Optimizations (`v1.0.8-switch1`)
+## Key Optimizations (`v1.0.9-switch1`)
 
 - **3-Core Horizon OS Threading & Zero-Malloc Network Pipeline**
   - Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and adaptive `MSG_DONTWAIT` burst draining (eliminating wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi).
@@ -20,10 +20,11 @@
   - Zero-allocation templated `AVFrameHolder::get()`, reverse-scan PTS arrival lookup, and NVDEC DFS framerate/timebase clocking.
 - **Deko3D GPU & Presentation Pipeline**
   - Double-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()` and single-flush Deko3D submit (cutting Core 3 `nvdrv` GPU submit ioctls in half).
-  - 1-pass Deko3D Clarity pipeline (`textureGather` edge-aligned chroma + IGN debanding) and 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space `textureGather` EASU + RCAS).
+  - 1-pass Deko3D Clarity pipeline (vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding) and 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space `textureGather` EASU with edge-aligned chroma + vectorized RCAS + triangular-PDF IGN debanding).
+  - Enhanced Stream Statistics HUD with live latency breakdown (`recv | dec | qwait | draw`), draw interval cadence (`avg | max`), JIT wait / VSync-slip counters, and automatic primary bottleneck classification.
   - Static one-time UBO uploads, NanoVG/Box fast-path during active streaming, and `-fno-math-errno -fno-trapping-math` Release builds.
 - **Input & Controller Reliability**
-  - Advertises Xbox controller identity (`LI_CTYPE_XBOX` with rumble/trigger-rumble capabilities) so Sunshine's Automatic mode creates an Xbox virtual controller and games display Xbox button prompts.
+  - Configurable **Controller Type** setting (**Xbox** default for Xbox button prompts via `LI_CTYPE_XBOX`, or **PlayStation (Gyro)** via `LI_CTYPE_PS` with SixAxis motion).
   - Fixed rejoin dead-controls bug: exiting Moonlight without terminating the host game and rejoining no longer sends `activeGamepadMask = 0` (keeping Sunshine/ViGEmBus virtual controllers alive).
   - Zero-allocation touch tracking (`std::array`) and hoisted per-frame controller/combo polling.
 
