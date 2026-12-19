@@ -15,7 +15,7 @@
 #include <arm_neon.h>
 #endif
 
-static const uint8_t m_sink_channels[] = {0, 1};
+static const uint8_t m_sink_channels[] = {0, 1, 2, 3, 4, 5};
 
 namespace {
 
@@ -64,15 +64,6 @@ void applyVolume(s16* buffer, size_t sampleCount, int volume) {
 
 } // namespace
 
-static const AudioRendererConfig m_ar_config = {
-    .output_rate = AudioRendererOutputRate_48kHz,
-    .num_voices = 1,
-    .num_effects = 0,
-    .num_sinks = 1,
-    .num_mix_objs = 1,
-    .num_mix_buffers = 2,
-};
-
 int AudrenAudioRenderer::init(int audio_configuration,
                               const POPUS_MULTISTREAM_CONFIGURATION opus_config,
                               void* context, int ar_flags) {
@@ -120,14 +111,24 @@ int AudrenAudioRenderer::init(int audio_configuration,
         return -1;
     }
 
-    Result rc = audrenInitialize(&m_ar_config);
+    const int voiceCount = std::max(m_channel_count, 2);
+    const AudioRendererConfig ar_config = {
+        .output_rate = AudioRendererOutputRate_48kHz,
+        .num_voices = voiceCount,
+        .num_effects = 0,
+        .num_sinks = 1,
+        .num_mix_objs = 1,
+        .num_mix_buffers = voiceCount,
+    };
+
+    Result rc = audrenInitialize(&ar_config);
     if (R_FAILED(rc)) {
         brls::Logger::error("Audren: audrenInitialize: {:x}", rc);
         cleanup();
         return -1;
     }
 
-    rc = audrvCreate(&m_driver, &m_ar_config, m_channel_count);
+    rc = audrvCreate(&m_driver, &ar_config, voiceCount);
     if (R_FAILED(rc)) {
         brls::Logger::error("Audren: audrvCreate: {:x}", rc);
         audrenExit();
@@ -147,7 +148,8 @@ int AudrenAudioRenderer::init(int audio_configuration,
     int mpid = audrvMemPoolAdd(&m_driver, mempool_ptr, mempool_size);
     audrvMemPoolAttach(&m_driver, mpid);
 
-    audrvDeviceSinkAdd(&m_driver, AUDREN_DEFAULT_DEVICE_NAME, m_channel_count,
+    const int sinkChannels = std::min(m_channel_count, 6);
+    audrvDeviceSinkAdd(&m_driver, AUDREN_DEFAULT_DEVICE_NAME, sinkChannels,
                        m_sink_channels);
 
     rc = audrenStartAudioRenderer();
@@ -157,8 +159,13 @@ int AudrenAudioRenderer::init(int audio_configuration,
         return -1;
     }
 
-    audrvVoiceInit(&m_driver, 0, m_channel_count, PcmFormat_Int16,
-                   m_sample_rate);
+    if (!audrvVoiceInit(&m_driver, 0, m_channel_count, PcmFormat_Int16,
+                        m_sample_rate)) {
+        brls::Logger::error("Audren: audrvVoiceInit failed (channels={}, rate={})",
+                            m_channel_count, m_sample_rate);
+        cleanup();
+        return -1;
+    }
     audrvVoiceSetDestinationMix(&m_driver, 0, AUDREN_FINAL_MIX_ID);
 
     for (int i = 0; i < m_channel_count; i++) {
@@ -168,6 +175,7 @@ int AudrenAudioRenderer::init(int audio_configuration,
     }
 
     audrvVoiceStart(&m_driver, 0);
+    audrvUpdate(&m_driver);
 
     m_inited_driver = true;
 

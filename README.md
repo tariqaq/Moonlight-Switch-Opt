@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/tariqaq/Moonlight-Switch-Opt?style=flat-square&color=007ec6)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
 [![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch%201-e60012?style=flat-square&logo=nintendoswitch&logoColor=white)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
-[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1017-switch1)
+[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1018-switch1)
 [![License](https://img.shields.io/github/license/tariqaq/Moonlight-Switch-Opt?style=flat-square)](LICENSE)
 
 *A Nintendo Switch 1-focused fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream), engineered for minimum input-to-photon latency at stock handheld clocks.*
@@ -45,7 +45,7 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultr
 
 ---
 
-## Key Optimizations (`v1.0.17-switch1`)
+## Key Optimizations (`v1.0.18-switch1`)
 
 ### Networking & 3-Core Threading
 - **Zero-Malloc SPSC Packet Pipeline**: Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and accurate socket-receive timestamps.
@@ -56,7 +56,7 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultr
 
 ### Horizon OS System Core (Core 3) Offload
 - **Host-Requested Motion Gating**: SixAxis/gyro polling and ENet motion UDP packets stay disabled unless explicitly requested by the host (eliminating ~120 unnecessary UDP packets/sec and `hid`/`bsd:u` load).
-- **Batched `audren:u` Audio IPCs**: Batches 2x 5 ms Opus packets per `audrvUpdate()` in steady state (~100 IPCs/s vs ~400 IPCs/s), `num_voices = 1`, tightened 25/30 ms jitter caps, and NEON 8-wide fixed-point volume scaling.
+- **Batched `audren:u` Audio IPCs**: Batches 2x 5 ms Opus packets per `audrvUpdate()` in steady state (~100 IPCs/s vs ~400 IPCs/s), dynamic `num_voices = max(channels, 2)` (supporting Stereo and 5.1 surround cleanly), tightened 25/30 ms jitter caps, and NEON 8-wide fixed-point volume scaling.
 - **Reduced Idle Wakeups**: 5x lower idle `ControlRecv` ENet wakeups (`waitTimeMs = 50` on Switch) and 250 ms `waitObjects` timeout in Borealis `SwitchInputManager`.
 
 ### Ultra-Low-Latency Decode & Frame Pacing
