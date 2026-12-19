@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/tariqaq/Moonlight-Switch-Opt?style=flat-square&color=007ec6)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
 [![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch%201-e60012?style=flat-square&logo=nintendoswitch&logoColor=white)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
-[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1016-switch1)
+[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1017-switch1)
 [![License](https://img.shields.io/github/license/tariqaq/Moonlight-Switch-Opt?style=flat-square)](LICENSE)
 
 *A Nintendo Switch 1-focused fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream), engineered for minimum input-to-photon latency at stock handheld clocks.*
@@ -45,10 +45,11 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultr
 
 ---
 
-## Key Optimizations (`v1.0.16-switch1`)
+## Key Optimizations (`v1.0.17-switch1`)
 
 ### Networking & 3-Core Threading
 - **Zero-Malloc SPSC Packet Pipeline**: Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and accurate socket-receive timestamps.
+- **Zero-Allocation Slab-Pooled Audio Pipeline**: `AudioStream.c` reuses a lock-free 64-slot `VIDEO_SLAB_POOL` for `QUEUED_AUDIO_PACKET` buffers, eliminating per-packet audio `malloc`/`free` churn.
 - **Adaptive `MSG_DONTWAIT` Burst Draining**: Eliminates wasted `EAGAIN` Core 3 `bsd:u` IPCs on paced Wi-Fi links.
 - **Reusable FEC Workspace**: Preallocated FEC pointer/marker arrays and cached Reed-Solomon matrices (`RtpVideoQueue`) eliminate per-recovery heap allocations and GF(256) matrix regeneration spikes under packet loss.
 - **Low-Contention Signaling**: Waiting-count-gated `LinkedBlockingQueue` condition variables and thread-local peer-data latches.
@@ -67,8 +68,8 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultr
 - **AArch64 NEON / ASM Hot Paths**: 64-byte unrolled `ldp q`/`stp q` + `prfm pldl1keep` NAL reassembly, NEON audio volume scaling, and direct `cntpct_el0` 19.2 MHz fixed-point timers.
 
 ### Deko3D GPU, Clarity & Telemetry
-- **Overlapped Present & Single-Flush Submit**: Permanent triple-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()`, single-flush Deko3D submission, static one-time UBO uploads, and NanoVG/Box fast-path during active streaming.
-- **1-Pass Clarity & 2-Pass FSR 1.0**: Vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding, and optional 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space EASU + vectorized RCAS).
+- **Overlapped Present & Single-Flush Submit**: Permanent triple-buffered swapchain with overlapped `acquireImage()` before `frameFence.wait()`, single-flush Deko3D submission, static one-time UBO uploads, NanoVG/Box fast-path, and zero-allocation Borealis main/input loop (`Application::frame()` & `Application::processInput()` reusing static vectors to eliminate ~180 heap allocations/sec on Core 0).
+- **Specialized Passthrough, 1-Pass Clarity & 2-Pass FSR 1.0**: Minimal `passthrough_fsh.glsl` fragment shader (~10 Maxwell registers, 2 texture taps) bound automatically when Clarity/Chroma/Downscale/Debanding are off; vectorized `textureGather` edge-aligned chroma, refined CAS sharpening, triangular-PDF IGN debanding, and optional 2-pass AMD FidelityFX Super Resolution 1.0 (luma-space EASU + vectorized RCAS) when enabled.
 - **Coherent Stream Statistics HUD**: Thread-safe `VideoDecodeStats` and single-lock `AVFrameHolderStatsSnapshot` displaying live latency breakdown (`recv | dec | qwait | draw`), draw interval cadence, JIT/slip counters, VSync mode, and automatic bottleneck classification.
 
 ### Input & Controller Reliability

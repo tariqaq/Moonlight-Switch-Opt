@@ -240,6 +240,12 @@ void DKVideoRenderer::checkAndInitialize(int width, int height,
                             __PRETTY_FUNCTION__);
         return;
     }
+    if (!passthroughFragmentShader.load(*pool_code,
+                                        "romfs:/shaders/passthrough_fsh.dksh")) {
+        brls::Logger::warning(
+            "{}: Failed to load passthrough fragment shader, falling back to clarity_fsh",
+            __PRETTY_FUNCTION__);
+    }
 #ifdef SUPPORT_UPSCALING
     if (!upscalingFragmentShader.load(*pool_code,
                                       "romfs:/shaders/upscaling_fsh.dksh")) {
@@ -618,7 +624,14 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
                   static_cast<uint32_t>(vr.width),
                   static_cast<uint32_t>(vr.height)}}});
 
-        bindFullscreenState(clarityFragmentShader);
+        const bool usePassthrough =
+            static_cast<bool>(passthroughFragmentShader) &&
+            clarityUniforms.clarity_ctrl[0] <= 0.001f &&
+            clarityUniforms.clarity_ctrl[2] <= 0.001f &&
+            clarityUniforms.clarity_ctrl[3] < 0.5f &&
+            clarityUniforms.deband_ctrl[0] < 0.5f;
+        bindFullscreenState(usePassthrough ? passthroughFragmentShader
+                                           : clarityFragmentShader);
         cmdbuf.bindTextures(DkStage_Fragment, 0,
                             dkMakeTextureHandle(lumaTextureId, 0));
         cmdbuf.bindTextures(DkStage_Fragment, 1,

@@ -287,7 +287,8 @@ void Application::processInput()
     static ControllerState oldControllerState = {};
 
     // Input
-    std::vector<RawTouchState> rawTouch;
+    static std::vector<RawTouchState> rawTouch;
+    rawTouch.clear();
     RawMouseState rawMouse;
 
     InputManager* inputManager = Application::platform->getInputManager();
@@ -306,10 +307,11 @@ void Application::processInput()
             controllerState.buttons[i] = swapKeys[i];
     }
 
-    std::vector<TouchState> touchState;
+    static std::vector<TouchState> touchState;
+    touchState.clear();
     for (auto& i : rawTouch)
     {
-        auto old = std::find_if(std::begin(currentTouchState), std::end(currentTouchState), [rawTouch, &i](TouchState touch)
+        auto old = std::find_if(std::begin(currentTouchState), std::end(currentTouchState), [&i](TouchState touch)
             { return touch.fingerId == i.fingerId; });
 
         if (old != std::end(currentTouchState))
@@ -797,7 +799,8 @@ void Application::frame()
     nvgBeginFrame(frameContext.vg, Application::windowWidth, Application::windowHeight, scaleFactor);
     nvgScale(frameContext.vg, Application::windowScale, Application::windowScale);
 
-    std::vector<View*> viewsToDraw;
+    static std::vector<View*> viewsToDraw;
+    viewsToDraw.clear();
 
     // Draw all activities in the stack
     // until we find one that's not translucent

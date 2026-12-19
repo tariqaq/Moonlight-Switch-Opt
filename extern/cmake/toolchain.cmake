@@ -64,6 +64,7 @@ function(gen_dksh out_dir out_target)
         "frag|${_nanovg_shader_dir}/fill_fsh.glsl|fill_fsh.dksh"
         "vert|${_video_shader_dir}/basic_vsh.glsl|basic_vsh.dksh"
         "frag|${_video_shader_dir}/clarity_fsh.glsl|clarity_fsh.dksh"
+        "frag|${_video_shader_dir}/passthrough_fsh.glsl|passthrough_fsh.dksh"
     )
     if (ENABLE_UPSCALING)
         list(APPEND _shader_specs

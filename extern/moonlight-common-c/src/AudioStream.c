@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "VideoPacketPool.h"
 
 static SOCKET rtpSocket = INVALID_SOCKET;
 
@@ -24,6 +25,7 @@ static uint8_t opusHeaderByte;
 #endif
 
 #define MAX_PACKET_SIZE 1400
+#define AUDIO_PACKET_POOL_CAPACITY 64u
 
 typedef struct _QUEUE_AUDIO_PACKET_HEADER {
     LINKED_BLOCKING_QUEUE_ENTRY lentry;
@@ -34,6 +36,16 @@ typedef struct _QUEUED_AUDIO_PACKET {
     QUEUED_AUDIO_PACKET_HEADER header;
     char data[MAX_PACKET_SIZE];
 } QUEUED_AUDIO_PACKET, *PQUEUED_AUDIO_PACKET;
+
+static VIDEO_SLAB_POOL audioPacketPool;
+
+static PQUEUED_AUDIO_PACKET allocateAudioPacket(void) {
+    return (PQUEUED_AUDIO_PACKET)videoSlabPoolAlloc(&audioPacketPool, sizeof(QUEUED_AUDIO_PACKET));
+}
+
+static void freeAudioPacket(void* ptr) {
+    videoSlabPoolFree(&audioPacketPool, ptr);
+}
 
 static void AudioPingThreadProc(void* context) {
     char legacyPingData[] = { 0x50, 0x49, 0x4E, 0x47 };
@@ -66,6 +78,10 @@ static void AudioPingThreadProc(void* context) {
 
 // Initialize the audio stream and start
 int initializeAudioStream(void) {
+    if (!videoSlabPoolInit(&audioPacketPool, AUDIO_PACKET_POOL_CAPACITY, sizeof(QUEUED_AUDIO_PACKET))) {
+        Limelog("Audio Stream: packet pool init failed, falling back to heap allocations\n");
+    }
+
     LbqInitializeLinkedBlockingQueue(&packetQueue, 30);
     RtpaInitializeQueue(&rtpAudioQueue);
     lastSeq = 0;
@@ -116,7 +132,7 @@ static void freePacketList(PLINKED_BLOCKING_QUEUE_ENTRY entry) {
         nextEntry = entry->flink;
 
         // The entry is stored within the data allocation
-        free(entry->data);
+        freeAudioPacket(entry->data);
 
         entry = nextEntry;
     }
@@ -137,6 +153,8 @@ void destroyAudioStream(void) {
     PltDestroyCryptoContext(audioDecryptionCtx);
     freePacketList(LbqDestroyLinkedBlockingQueue(&packetQueue));
     RtpaCleanupQueue(&rtpAudioQueue);
+    LC_ASSERT(videoSlabPoolInUse(&audioPacketPool) == 0);
+    videoSlabPoolDestroy(&audioPacketPool);
 }
 
 static bool queuePacketToLbq(PQUEUED_AUDIO_PACKET* packet) {
@@ -271,9 +289,9 @@ static void AudioReceiveThreadProc(void* context) {
     waitingForAudioMs = 0;
     while (!PltIsThreadInterrupted(&receiveThread)) {
         if (packet == NULL) {
-            packet = (PQUEUED_AUDIO_PACKET)malloc(sizeof(*packet));
+            packet = allocateAudioPacket();
             if (packet == NULL) {
-                Limelog("Audio Receive: malloc() failed\n");
+                Limelog("Audio Receive: packet buffer allocation failed\n");
                 ListenerCallbacks.connectionTerminated(-1);
                 break;
             }
@@ -369,7 +387,7 @@ static void AudioReceiveThreadProc(void* context) {
                     if ((AudioCallbacks.capabilities & CAPABILITY_DIRECT_SUBMIT) == 0) {
                         if (!queuePacketToLbq(&queuedPacket)) {
                             // An exit signal was received
-                            free(queuedPacket);
+                            freeAudioPacket(queuedPacket);
                             break;
                         }
                         else {
@@ -379,7 +397,7 @@ static void AudioReceiveThreadProc(void* context) {
                     }
                     else {
                         decodeInputData(queuedPacket);
-                        free(queuedPacket);
+                        freeAudioPacket(queuedPacket);
                     }
                 }
 
@@ -392,7 +410,7 @@ static void AudioReceiveThreadProc(void* context) {
     }
 
     if (packet != NULL) {
-        free(packet);
+        freeAudioPacket(packet);
     }
 }
 
@@ -409,7 +427,7 @@ static void AudioDecoderThreadProc(void* context) {
 
         decodeInputData(packet);
 
-        free(packet);
+        freeAudioPacket(packet);
     }
 }
 

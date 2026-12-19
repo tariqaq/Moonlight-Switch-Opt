@@ -69,6 +69,7 @@ class DKVideoRenderer : public IVideoRenderer {
 
     CShader vertexShader;
     CShader clarityFragmentShader;
+    CShader passthroughFragmentShader;
 #ifdef SUPPORT_UPSCALING
     CShader upscalingFragmentShader;
     CShader rcasFragmentShader;
