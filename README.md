@@ -17,31 +17,41 @@
 
 ## Performance & Benchmarks (Nintendo Switch 1 Handheld)
 
-Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultra-Low-Latency pacing):
+Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `HEVC`, `12.8 Mbps`, `VSync: Off (3-Buffer Mailbox)`):
 
 ### Test Hardware Profiles
 
-| Profile | Stream Config | CPU | GPU | RAM |
-| :--- | :--- | :---: | :---: | :---: |
-| **Stock Clocks** | `720p @ 60 FPS`, VSync Off | `1020 MHz` | `307 MHz` | `1331 MHz` |
-| **Overclocked** | `720p @ 60 FPS`, VSync Off | `2091 MHz` | `883 MHz` | `1996 MHz` |
+| Profile | CPU | GPU | RAM |
+| :--- | :---: | :---: | :---: |
+| **Stock Clocks** | `1020 MHz` | `307 MHz` | `1331 MHz` |
+| **Overclocked** | `2091 MHz` | `883 MHz` | `1996 MHz` |
+
+### Test Stream Settings
+
+| Category | Settings Used |
+| :--- | :--- |
+| **Quality** | `720p (1280×720)` · `60 FPS` · `HEVC (H.265)` · `12.8 Mbps` |
+| **Image Adjustments** | Clarity Mode: `Crisp` · Sharpness: `30%` · Debanding (IGN): `On (Level 3)` · FSR1 Upscaler (sub-native): `On` |
+| **Stream Settings** | Frame Pacing: `Ultra-Low Latency` · VSync: `Off (Mailbox)` · Stream Encryption (AES): `Off` · Optimal Playable Settings: `Off` · Play Audio on PC: `Off` · Volume Amplification: `Off` |
 
 ### Measured Latency Results
 
 | Test Scenario | Profile | Arrival-to-Draw | Receive | NVDEC Decode | Queue Wait | Frame Delivery |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Idle** | Stock Clocks | **7.8 ms** | `0.00 ms` | `4.32 ms` | `3.54 ms` | `0 skipped \| 0 lost` |
-| **In-Motion Gameplay** | Stock Clocks | **10.1 ms** | `2.60 ms` | `4.96 ms` | `2.59 ms` | `60 shown \| 0 skipped \| 0 lost` |
-| **In-Motion Gameplay** | Overclocked | **10.3 ms** | `1.93 ms` | `4.86 ms` | `5.50 ms` | `59 shown \| 1 skipped \| 0 lost` |
-| **Screen Tearing Test** | Stock Clocks | **Tear-Free** | — | — | — | Clean vertical bars (Blur Busters TestUFO) |
+| **Idle** | Stock Clocks | **4.1 ms** | `0.00 ms` | `4.05 ms` | `0.15 ms` | `0 skipped \| 0 lost` |
+| **In-Motion Gameplay** | Stock Clocks | **6.5 ms** | `1.60 ms` | `4.83 ms` | `0.01 ms` | `60 shown \| 0 skipped \| 0 lost` |
+| **Screen Tearing Test** | Stock Clocks | **4.0 ms** | — | — | — | `60 shown \| 0 skipped \| 0 lost` · Tear-Free |
+| **Idle** | Overclocked | **4.1 ms** | `0.00 ms` | `4.02 ms` | `0.02 ms` | `0 skipped \| 0 lost` |
+| **In-Motion Gameplay** | Overclocked | **6.9 ms** | `1.77 ms` | `4.95 ms` | `0.01 ms` | `61 shown \| 0 skipped \| 0 lost` |
+| **Screen Tearing Test** | Overclocked | **4.3 ms** | `0.07 ms` | `4.14 ms` | `0.01 ms` | `60 shown \| 0 skipped \| 0 lost` · Tear-Free |
 
 ### Benchmark Screenshots
 
-| Idle — Stock Clocks (`7.8 ms`) | In-Motion — Stock Clocks (`10.1 ms`) |
+| Stock Clocks (`1020 / 307 / 1331 MHz`) | Overclocked (`2091 / 883 / 1996 MHz`) |
 | :---: | :---: |
-| ![Idle Stock Clocks](docs/images/idle-stock-clocks.jpg) | ![Motion Stock Clocks](docs/images/motion-stock-clocks.jpg) |
-| **In-Motion — Overclocked (`10.3 ms`)** | **Screen Tearing Test — Stock Clocks (Tear-Free)** |
-| ![Motion Overclocked](docs/images/motion-overclocked.jpg) | ![Screen Tear Stock Clocks](docs/images/screen-tear-stock-clocks.jpg) |
+| **Idle — Stock (`4.1 ms`)**<br>![Stock Idle](docs/images/stock_idle.jpg) | **Idle — Overclocked (`4.1 ms`)**<br>![OC Idle](docs/images/oc_idle.jpg) |
+| **In-Motion Gameplay — Stock (`6.5 ms`)**<br>![Stock Motion](docs/images/stock_motion.jpg) | **In-Motion Gameplay — Overclocked (`6.9 ms`)**<br>![OC Motion](docs/images/oc_motion.jpg) |
+| **Screen Tearing Test — Stock (`4.0 ms`, Tear-Free)**<br>![Stock Tear Test](docs/images/stock_tear.jpg) | **Screen Tearing Test — Overclocked (`4.3 ms`, Tear-Free)**<br>![OC Tear Test](docs/images/oc_tear.jpg) |
 
 ---
 
@@ -87,7 +97,7 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `VSync Off`, Ultr
 4. Launch **Moonlight-Switch-Opt**.
 
 > [!TIP]
-> Stock clocks deliver ~10 ms in-motion latency at 720p60. For high-bitrate 1080p60 docked streaming, overclocking CPU/GPU/RAM with [sys-clk](https://github.com/retronx-team/sys-clk) provides additional headroom.
+> Stock clocks deliver **~6.5 ms** in-motion latency (`4.1 ms` idle, `0.01 ms` queue wait) at 720p60 with Clarity Crisp + IGN Debanding enabled. For high-bitrate 1080p60 docked streaming, overclocking CPU/GPU/RAM with [sys-clk](https://github.com/retronx-team/sys-clk) provides additional headroom.
 
 ---
 
