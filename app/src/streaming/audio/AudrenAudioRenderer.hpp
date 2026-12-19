@@ -8,7 +8,7 @@
 
 // One wave buffer holds exactly one Opus packet (5 ms at Sunshine's default),
 // so a packet is handed to audren as soon as it is decoded.
-#define BUFFER_COUNT 12
+#define BUFFER_COUNT 16
 
 class AudrenAudioRenderer : public IAudioRenderer {
   public:
@@ -41,7 +41,6 @@ class AudrenAudioRenderer : public IAudioRenderer {
     size_t m_dropped_packets = 0;
     std::vector<s16> m_fade;  // start of the first packet dropped since the last one played
     int m_fade_frames = 0;
-    int m_unflushed_packets = 0;
 };
 
 #endif // __SWITCH__

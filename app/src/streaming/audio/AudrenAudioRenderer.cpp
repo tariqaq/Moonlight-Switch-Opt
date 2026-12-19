@@ -21,9 +21,11 @@ namespace {
 
 // Audio waiting in moonlight-common-c or in audren beyond these limits is
 // dropped, so a Wi-Fi stall cannot leave a permanent delay behind it.
-// 30 ms queued = 6x 5 ms Opus packets of jitter reserve in audren.
-constexpr int MAX_PENDING_MS = 25;
-constexpr int MAX_QUEUED_MS = 30;
+// 55 ms queued = 11x 5 ms Opus packets of jitter reserve in audren.
+constexpr int MAX_PENDING_MS = 40;
+constexpr int MAX_QUEUED_MS = 55;
+// 15 ms = 3x 5 ms Opus packets of startup/underrun pre-buffer cushion.
+constexpr int PREBUFFER_MS = 15;
 
 // 1.5 ms at 48 kHz: the audio after a drop fades in from where the dropped
 // packet would have started.
@@ -75,7 +77,6 @@ int AudrenAudioRenderer::init(int audio_configuration,
     m_buffer_size = m_frame_samples * m_channel_count * sizeof(s16);
     m_dropped_packets = 0;
     m_fade_frames = 0;
-    m_unflushed_packets = 0;
     m_fade.assign(static_cast<size_t>(FADE_FRAMES) * m_channel_count, 0);
 
     brls::Logger::info("Audren: Init with channels: {}, sample rate: {}, frame: {} samples",
@@ -174,7 +175,8 @@ int AudrenAudioRenderer::init(int audio_configuration,
         }
     }
 
-    audrvVoiceStart(&m_driver, 0);
+    // Attach the memory pool cleanly before the first packet arrives;
+    // Voice 0 starts once PREBUFFER_MS of decoded audio is queued.
     audrvUpdate(&m_driver);
 
     m_inited_driver = true;
@@ -249,7 +251,6 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
     ssize_t index = overQueued ? -1 : free_wavebuf_index();
     if (overQueued || index < 0) {
         audrvUpdate(&m_driver);
-        m_unflushed_packets = 0;
         overQueued = queued_ms() > MAX_QUEUED_MS;
         index = overQueued ? -1 : free_wavebuf_index();
     }
@@ -285,18 +286,13 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
     wavebuf->end_sample_offset = wavebuf->start_sample_offset + decoded;
 
     audrvVoiceAddWaveBuf(&m_driver, 0, wavebuf);
-    const bool restarted = !audrvVoiceIsPlaying(&m_driver, 0);
-    if (restarted)
+    if (!audrvVoiceIsPlaying(&m_driver, 0) && queued_ms() >= PREBUFFER_MS) {
         audrvVoiceStart(&m_driver, 0);
-
-    // Batch 2x 5 ms packets per audrvUpdate() IPC once >= 10 ms is queued in
-    // audren, cutting Core 3 audren:u IPCs from ~200/s to ~100/s while still
-    // flushing immediately on startup, low queue depth, or drop recovery.
-    m_unflushed_packets++;
-    if (restarted || recoveredFromDrop || m_unflushed_packets >= 2 || queued_ms() < 10) {
-        audrvUpdate(&m_driver);
-        m_unflushed_packets = 0;
     }
+
+    // Flush every submitted 5 ms packet immediately so the audren DSP never
+    // starves and wavebuf states stay fresh (still 1 IPC/packet vs upstream 2x).
+    audrvUpdate(&m_driver);
 }
 
 int AudrenAudioRenderer::capabilities() {
