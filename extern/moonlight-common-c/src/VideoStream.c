@@ -307,8 +307,7 @@ static void VideoReceiveThreadProc(void* context) {
 #endif
 
             if (err >= minSize) {
-                uint64_t pktRecvTimeUs = (batchCount == 0) ? nowUs : PltGetMicroseconds();
-                if (videoPacketRingPush(&videoPacketRing, buffer, err, pktRecvTimeUs)) {
+                if (videoPacketRingPush(&videoPacketRing, buffer, err, nowUs)) {
                     // Ownership transferred to VideoProc via the SPSC ring
                     buffer = NULL;
                     pushedInBatch++;

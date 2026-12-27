@@ -122,7 +122,7 @@ struct ClarityUniforms {
     alignas(16) float yuvmat_col0[4];
     alignas(16) float yuvmat_col1[4];
     alignas(16) float yuvmat_col2[4];
-    alignas(16) float offset_pad[4];   // xyz = YUV offset, w = unused
+    alignas(16) float offset_pad[4];   // xyz = YUV offset, w = -lumaOffset * lumaRangeScale
     alignas(16) float frame_info[4];   // xy = frameSize, zw = invFrameSize
     alignas(16) float clarity_ctrl[4]; // x = sharpness, y = artifactThreshold, z = chromaSharpness, w = downscaleMode
     alignas(16) float deband_ctrl[4];  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = invLumaRangeScale
@@ -413,10 +413,11 @@ inline ClarityUniforms buildClarityUniforms(const RenderConfig& cfg,
     u.yuvmat_col2[2] = mat.col2[2];
     u.yuvmat_col2[3] = 0.0f;
 
+    const float lumaRangeScale = cfg.colorFull ? 1.0f : (255.0f / 219.0f);
     u.offset_pad[0] = off.v[0];
     u.offset_pad[1] = off.v[1];
     u.offset_pad[2] = off.v[2];
-    u.offset_pad[3] = 0.0f;
+    u.offset_pad[3] = -off.v[0] * lumaRangeScale;
 
     const float fw = static_cast<float>(std::max(cfg.frameWidth, 1));
     const float fh = static_cast<float>(std::max(cfg.frameHeight, 1));
@@ -434,7 +435,7 @@ inline ClarityUniforms buildClarityUniforms(const RenderConfig& cfg,
     u.deband_ctrl[1] = plan.effectiveDebandStrength;
     // Maps limited-range luma [16/255, 235/255] onto [0, 1] for consistent
     // contrast gating and CAS overshoot protection across limited/full range.
-    u.deband_ctrl[2] = cfg.colorFull ? 1.0f : (255.0f / 219.0f);
+    u.deband_ctrl[2] = lumaRangeScale;
     u.deband_ctrl[3] = cfg.colorFull ? 1.0f : (219.0f / 255.0f);
 
     return u;

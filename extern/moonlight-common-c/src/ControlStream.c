@@ -132,6 +132,9 @@ static atomic_uint lastEnetRttVariance;
 static LINKED_BLOCKING_QUEUE referenceFrameControlQueue;
 static LINKED_BLOCKING_QUEUE frameFecStatusQueue;
 static LINKED_BLOCKING_QUEUE asyncCallbackQueue;
+static VIDEO_SLAB_POOL referenceFrameControlPool;
+static VIDEO_SLAB_POOL frameFecStatusPool;
+static VIDEO_SLAB_POOL asyncCallbackPool;
 static PLT_EVENT idrFrameRequiredEvent;
 
 static PPLT_CRYPTO_CONTEXT encryptionCtx;
@@ -323,6 +326,9 @@ int initializeControlStream(void) {
     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 30);
+    videoSlabPoolInit(&referenceFrameControlPool, 24u, sizeof(QUEUED_REFERENCE_FRAME_CONTROL));
+    videoSlabPoolInit(&frameFecStatusPool, 16u, sizeof(QUEUED_FRAME_FEC_STATUS));
+    videoSlabPoolInit(&asyncCallbackPool, 32u, sizeof(QUEUED_ASYNC_CALLBACK));
     PltCreateMutex(&enetMutex);
     PltCreateMutex(&hdrMutex);
 
@@ -383,12 +389,12 @@ int initializeControlStream(void) {
     return 0;
 }
 
-static void freeBasicLbqList(PLINKED_BLOCKING_QUEUE_ENTRY entry) {
+static void freePooledLbqList(VIDEO_SLAB_POOL* pool, PLINKED_BLOCKING_QUEUE_ENTRY entry) {
     PLINKED_BLOCKING_QUEUE_ENTRY nextEntry;
 
     while (entry != NULL) {
         nextEntry = entry->flink;
-        free(entry->data);
+        videoSlabPoolFree(pool, entry->data);
         entry = nextEntry;
     }
 }
@@ -399,9 +405,12 @@ void destroyControlStream(void) {
     PltDestroyCryptoContext(encryptionCtx);
     PltDestroyCryptoContext(decryptionCtx);
     PltCloseEvent(&idrFrameRequiredEvent);
-    freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&referenceFrameControlQueue));
-    freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&frameFecStatusQueue));
-    freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
+    freePooledLbqList(&referenceFrameControlPool, LbqDestroyLinkedBlockingQueue(&referenceFrameControlQueue));
+    freePooledLbqList(&frameFecStatusPool, LbqDestroyLinkedBlockingQueue(&frameFecStatusQueue));
+    freePooledLbqList(&asyncCallbackPool, LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
+    videoSlabPoolDestroy(&referenceFrameControlPool);
+    videoSlabPoolDestroy(&frameFecStatusPool);
+    videoSlabPoolDestroy(&asyncCallbackPool);
 
     PltDeleteMutex(&hdrMutex);
     PltDeleteMutex(&enetMutex);
@@ -412,7 +421,7 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
 
     if (isReferenceFrameInvalidationEnabled()) {
         PQUEUED_REFERENCE_FRAME_CONTROL qfit;
-        qfit = malloc(sizeof(*qfit));
+        qfit = (PQUEUED_REFERENCE_FRAME_CONTROL)videoSlabPoolAlloc(&referenceFrameControlPool, sizeof(*qfit));
         if (qfit != NULL) {
             int err;
 
@@ -425,7 +434,7 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
             err = LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry);
             if (err != LBQ_SUCCESS) {
                 Limelog("Failed to queue RFI range: %d\n", err);
-                free(qfit);
+                videoSlabPoolFree(&referenceFrameControlPool, qfit);
                 LiRequestIdrFrame();
             }
         }
@@ -442,7 +451,7 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
 void LiRequestIdrFrame(void) {
     // Any reference frame invalidation requests should be dropped now.
     // We require a full IDR frame to recover.
-    freeBasicLbqList(LbqFlushQueueItems(&referenceFrameControlQueue));
+    freePooledLbqList(&referenceFrameControlPool, LbqFlushQueueItems(&referenceFrameControlQueue));
 
     // Request the IDR frame
     PltSetEvent(&idrFrameRequiredEvent);
@@ -462,7 +471,7 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
     if (frameIsLTR && IS_SUNSHINE() && isReferenceFrameInvalidationEnabled()) {
         // Queue LTR frame ACK control message
         PQUEUED_REFERENCE_FRAME_CONTROL qfit;
-        qfit = malloc(sizeof(*qfit));
+        qfit = (PQUEUED_REFERENCE_FRAME_CONTROL)videoSlabPoolAlloc(&referenceFrameControlPool, sizeof(*qfit));
         if (qfit != NULL) {
             int err;
 
@@ -476,7 +485,7 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
                 // This shouldn't happen and indicates that something has gone wrong with the queue
                 LC_ASSERT(false);
                 Limelog("Couldn't queue LTR ACK: %d\n", err);
-                free(qfit);
+                videoSlabPoolFree(&referenceFrameControlPool, qfit);
                 LiRequestIdrFrame();
             }
         }
@@ -490,11 +499,11 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
     }
 
     // Queue a frame FEC status message. This is best-effort only.
-    PQUEUED_FRAME_FEC_STATUS queuedFecStatus = malloc(sizeof(*queuedFecStatus));
+    PQUEUED_FRAME_FEC_STATUS queuedFecStatus = (PQUEUED_FRAME_FEC_STATUS)videoSlabPoolAlloc(&frameFecStatusPool, sizeof(*queuedFecStatus));
     if (queuedFecStatus != NULL) {
         queuedFecStatus->fecStatus = *fecStatus;
         if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) != LBQ_SUCCESS) {
-            free(queuedFecStatus);
+            videoSlabPoolFree(&frameFecStatusPool, queuedFecStatus);
         }
     }
 }
@@ -1113,7 +1122,7 @@ static void asyncCallbackThreadFunc(void* context) {
                 }
 
                 // Replace the old entry with the new one
-                free(queuedCb);
+                videoSlabPoolFree(&asyncCallbackPool, queuedCb);
                 queuedCb = nextCb;
             }
 
@@ -1136,7 +1145,7 @@ static void asyncCallbackThreadFunc(void* context) {
                 }
 
                 // Replace the old entry with the new one
-                free(queuedCb);
+                videoSlabPoolFree(&asyncCallbackPool, queuedCb);
                 queuedCb = nextCb;
             }
 
@@ -1159,7 +1168,7 @@ static void asyncCallbackThreadFunc(void* context) {
                 }
 
                 // Replace the old entry with the new one
-                free(queuedCb);
+                videoSlabPoolFree(&asyncCallbackPool, queuedCb);
                 queuedCb = nextCb;
             }
 
@@ -1178,7 +1187,7 @@ static void asyncCallbackThreadFunc(void* context) {
                 }
 
                 // Replace the old entry with the new one
-                free(queuedCb);
+                videoSlabPoolFree(&asyncCallbackPool, queuedCb);
                 queuedCb = nextCb;
             }
 
@@ -1205,7 +1214,7 @@ static void asyncCallbackThreadFunc(void* context) {
             break;
         }
 
-        free(queuedCb);
+        videoSlabPoolFree(&asyncCallbackPool, queuedCb);
     }
 }
 
@@ -1225,7 +1234,7 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
 
     LC_ASSERT(needsAsyncCallback(ctlHdr->type));
 
-    queuedCb = malloc(sizeof(*queuedCb));
+    queuedCb = (PQUEUED_ASYNC_CALLBACK)videoSlabPoolAlloc(&asyncCallbackPool, sizeof(*queuedCb));
     if (!queuedCb) {
         return;
     }
@@ -1279,14 +1288,14 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
     else {
         // Unhandled packet type from needsAsyncCallback()
         LC_ASSERT(false);
-        free(queuedCb);
+        videoSlabPoolFree(&asyncCallbackPool, queuedCb);
         return;
     }
 
     err = LbqOfferQueueItem(&asyncCallbackQueue, queuedCb, &queuedCb->entry);
     if (err != LBQ_SUCCESS) {
         Limelog("Failed to queue async callback: %d\n", err);
-        free(queuedCb);
+        videoSlabPoolFree(&asyncCallbackPool, queuedCb);
     }
 }
 
@@ -1637,11 +1646,11 @@ static void lossStatsThreadFunc(void* context) {
                                          LbqGetItemCount(&frameFecStatusQueue) > 0)) {
                         Limelog("Loss Stats: Sending frame FEC status message failed: %d\n", (int)LastSocketError());
                         ListenerCallbacks.connectionTerminated(LastSocketFail());
-                        free(queuedFrameStatus);
+                        videoSlabPoolFree(&frameFecStatusPool, queuedFrameStatus);
                         return;
                     }
 
-                    free(queuedFrameStatus);
+                    videoSlabPoolFree(&frameFecStatusPool, queuedFrameStatus);
                 }
             }
 
@@ -1835,7 +1844,7 @@ static void referenceFrameControlFunc(void* context) {
                 // Send LTR frame ACK
                 confirmLongtermReferenceFrame(qfit->startFrame);
             }
-            free(qfit);
+            videoSlabPoolFree(&referenceFrameControlPool, qfit);
         } while (LbqPollQueueElement(&referenceFrameControlQueue, (void**)&qfit) == LBQ_SUCCESS);
 
         if (invalidate) {
@@ -1856,7 +1865,7 @@ static void requestIdrFrameFunc(void* context) {
         }
 
         // Any pending RFI requests and LTR frame ACK messages are now redundant
-        freeBasicLbqList(LbqFlushQueueItems(&referenceFrameControlQueue));
+        freePooledLbqList(&referenceFrameControlPool, LbqFlushQueueItems(&referenceFrameControlQueue));
 
         // Request the IDR frame
         requestIdrFrame();

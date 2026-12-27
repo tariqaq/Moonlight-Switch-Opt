@@ -453,6 +453,14 @@ SettingsTab::SettingsTab() {
         Settings::instance().swap_joycon_stick_to_dpad(),
         [](bool value) { Settings::instance().set_swap_joycon_stick_to_dpad(value); });
 
+    zeroDelayCombos->init(
+        "settings/zero_delay_combos"_i18n,
+        Settings::instance().zero_delay_combos(),
+        [](bool value) {
+            Settings::instance().set_zero_delay_combos(value);
+            Settings::instance().save();
+        });
+
     guideKeyButtons->setText("settings/guide_key_buttons"_i18n);
     setupButtonsSelectorCell(guideKeyButtons,
                              Settings::instance().guide_key_options().buttons);

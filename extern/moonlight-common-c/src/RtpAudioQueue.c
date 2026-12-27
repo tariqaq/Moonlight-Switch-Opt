@@ -659,7 +659,8 @@ int RtpaAddPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACKET packet, uint16_t length) {
     return queueHasPacketReady(queue) ? RTPQ_RET_PACKET_READY : 0;
 }
 
-PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length) {
+PRTP_PACKET RtpaGetQueuedPacketAlloc(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length, void* (*allocFn)(size_t)) {
+    void* (*allocator)(size_t) = allocFn != NULL ? allocFn : malloc;
     validateFecBlockState(queue);
 
     // If we're returning audio data even with discontinuities, we'll fill in blank entries
@@ -672,7 +673,7 @@ PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLen
         if (nextBlock->marks[nextBlock->nextDataPacketIndex]) {
             // This packet is missing. Return an empty entry to let the caller
             // know to perform packet loss concealment for this frame.
-            lostPacket = malloc(customHeaderLength);
+            lostPacket = allocator(customHeaderLength);
             if (lostPacket == NULL) {
                 return NULL;
             }
@@ -705,7 +706,7 @@ PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLen
     // Return the next RTP sequence number by indexing into the most recent FEC block
     if (queueHasPacketReady(queue)) {
         PRTPA_FEC_BLOCK nextBlock = queue->blockHead;
-        PRTP_PACKET packet = malloc(customHeaderLength + sizeof(RTP_PACKET) + nextBlock->blockSize);
+        PRTP_PACKET packet = allocator(customHeaderLength + sizeof(RTP_PACKET) + nextBlock->blockSize);
         if (packet == NULL) {
             return NULL;
         }
@@ -728,6 +729,10 @@ PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLen
     }
 
     return NULL;
+}
+
+PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length) {
+    return RtpaGetQueuedPacketAlloc(queue, customHeaderLength, length, malloc);
 }
 
 void RtpaGetStats(PRTP_AUDIO_QUEUE queue, PRTP_AUDIO_STATS stats) {

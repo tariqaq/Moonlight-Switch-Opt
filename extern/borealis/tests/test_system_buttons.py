@@ -23,6 +23,7 @@ constexpr int SfOutHandleAttr_HipcCopy=2;
 #define R_SUCCEEDED(rc) ((rc)==0)
 #define KERNELRESULT(value) 1
 struct Event {Handle handle=0;bool autoclear=false;};
+struct UEvent {Handle handle=201;};
 struct Service{};
 struct SfDispatchParams {bool in_send_pid;u32 out_handle_attrs[1];Handle* out_handles;};
 inline Result chatResult=0,captureResult=0,homeResult=0;
@@ -54,9 +55,10 @@ inline Result hidsysAcquireHomeButtonEventHandle(Event* event,bool autoclear){
     if(homeResult)return homeResult;
     *event={101,autoclear};return 0;
 }
-inline Result svcSetThreadPriority(Handle,int priority){assert(priority==0x20);return 0;}
+inline Result svcSetThreadPriority(Handle,int priority){assert(priority==0x2C);return 0;}
 struct Waiter {Handle handle;};
 inline Waiter waiterForEvent(Event* event){return {event->handle};}
+inline Waiter waiterForUEvent(UEvent* event){return {event->handle};}
 """
 
 MODEL = r"""
@@ -95,13 +97,14 @@ static Result waitResult;
 static std::stop_source* stop;
 static std::function<void()> observe;
 Result waitObjects(s32* index,const Waiter* events,s32 count,u64 timeout){
-    assert(count==expectedCount&&timeout==50000000);
+    assert(count==expectedCount&&timeout==UINT64_MAX);
     for(int i=0;i<count;++i)assert(events[i].handle);
     if(observe)observe();
-    if(cursor==sequence.size()){stop->request_stop();return 1;}
+    if(cursor==sequence.size()){stop->request_stop();*index=2;return 0;}
     *index=sequence[cursor++];return waitResult;
 }
 struct SwitchInputManager {
+    UEvent system_button_stop_evt={};
     std::atomic<bool> halfMappingEnabled=false;
     std::array<std::atomic<u32>,5> halfSystemClaims={};
     std::array<std::atomic<u64>,3> halfSourceCandidates={};
@@ -134,10 +137,10 @@ int main(){
     std::vector<std::tuple<bool,bool,bool>> trace;
     observe=[&]{if(cursor)trace.emplace_back(input.isHomeButtonPressed(),input.isScreenshotButtonPressed(),input.guide());};
 #ifdef __SWITCH2__
-    run(input,{1,1,0,0},3);
+    run(input,{1,1,0,0},4);
     assert(closes==3&&trace.size()==4);
 #else
-    run(input,{1,1,0,0},2);
+    run(input,{1,1,0,0},3);
     assert(closes==2&&trace.size()==4);
 #endif
     assert(std::get<0>(trace[0])&&!std::get<0>(trace[1]));
@@ -146,7 +149,7 @@ int main(){
     input.setChatButtonOverrideMode(ButtonOverrideMode::GUIDE_BUTTON);
     std::vector<std::pair<bool,bool>> chatTrace;
     observe=[&]{if(cursor)chatTrace.emplace_back(input.isChatButtonPressed(),input.guide());};
-    run(input,{2,2},3);
+    run(input,{3,3},4);
     assert(closes==3&&loads==1&&chatTrace.size()==2);
     assert(chatTrace[0]==std::make_pair(true,true));
     assert(chatTrace[1]==std::make_pair(false,false));
@@ -154,30 +157,30 @@ int main(){
     input.setChatButtonOverrideMode(ButtonOverrideMode::NONE);
     assert(!input.isChatButtonPressed()&&!input.guide());
     observe={};
-    run(input,{2,2},3);
+    run(input,{3,3},4);
     int chatClears=0;for(auto h:cleared)if(h==171)++chatClears;
     assert(chatClears==1); // Startup only: disabled interception leaves AM's events alone.
     chatResult=9;
     input.setHomeButtonOverrideMode(ButtonOverrideMode::GUIDE_BUTTON);
     trace.clear();
     observe=[&]{if(cursor)trace.emplace_back(input.isHomeButtonPressed(),false,input.guide());};
-    run(input,{1,1},2);
+    run(input,{1,1},3);
     assert(closes==2&&loads==0&&std::get<2>(trace[0])&&!std::get<2>(trace[1]));
     chatResult=0;
 #endif
     observe={};
     homeResult=9;
-    run(input,{},2);
+    run(input,{},3);
     assert(closes==1); // Only the successfully acquired Capture handle closes.
     homeResult=0;captureResult=9;
-    run(input,{},2);
+    run(input,{},3);
     assert(closes==0); // Never close an uninitialized event.
     captureResult=0;waitResult=9;
 #ifdef __SWITCH2__
-    run(input,{0},3);
+    run(input,{0},4);
     assert(closes==3);
 #else
-    run(input,{0},2);
+    run(input,{0},3);
     assert(closes==2);
 #endif
     assert(!input.isHomeButtonPressed()&&!input.isScreenshotButtonPressed());
@@ -189,9 +192,9 @@ int main(){
     bool halfDown=false;
     observe=[&]{if(cursor==1){halfDown=input.m_isScreenshotPressed&&input.halfSystemConsumed[0];assert(!input.guide());assert(!input.isScreenshotButtonPressed());}};
 #ifdef __SWITCH2__
-    run(input,{0,0},3);
+    run(input,{0,0},4);
 #else
-    run(input,{0,0},2);
+    run(input,{0,0},3);
 #endif
     assert(halfDown);
     activePad=1;
@@ -199,9 +202,9 @@ int main(){
     bool menuDown=false;
     observe=[&]{if(cursor==1)menuDown=input.isScreenshotButtonPressed()&&input.guide();};
 #ifdef __SWITCH2__
-    run(input,{0,0},3);
+    run(input,{0,0},4);
 #else
-    run(input,{0,0},2);
+    run(input,{0,0},3);
 #endif
     assert(menuDown);
     // A stale last-active right half cannot own Capture. A unique physical
@@ -210,9 +213,9 @@ int main(){
     halfDown=false;
     observe=[&]{if(cursor==1)halfDown=input.halfSystemConsumed[0]&&input.systemButtonOwners[0]==0;};
 #ifdef __SWITCH2__
-    run(input,{0,0},3);
+    run(input,{0,0},4);
 #else
-    run(input,{0,0},2);
+    run(input,{0,0},3);
 #endif
     assert(halfDown);
 #ifdef __SWITCH2__
@@ -225,7 +228,7 @@ int main(){
         if(cursor==1)homeDown=input.halfSystemConsumed[1]&&!input.isHomeButtonPressed()&&!input.guide();
         if(cursor==3)chatDown=input.halfSystemConsumed[2]&&!input.isChatButtonPressed()&&!input.guide();
     };
-    run(input,{1,1,2,2},3);
+    run(input,{1,1,3,3},4);
     assert(homeDown&&chatDown);
     input.halfSystemClaims[0]=1;input.halfAnyClaims=1;
 #endif
@@ -234,9 +237,9 @@ int main(){
     input.halfSystemClaims[1]=1;
     input.setScreenshotButtonOverrideMode(ButtonOverrideMode::NONE);
 #ifdef __SWITCH2__
-    run(input,{0,0},3);
+    run(input,{0,0},4);
 #else
-    run(input,{0,0},2);
+    run(input,{0,0},3);
 #endif
     int captureClears=0;for(auto h:cleared)if(h==141)++captureClears;
     assert(captureClears==1);

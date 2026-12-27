@@ -132,6 +132,7 @@ void SwitchVideoContext::createFramebufferResources()
 
     // Generate the main rendering cmdlist
     this->recordStaticCommands();
+    this->framebufferGeneration++;
 }
 
 void SwitchVideoContext::recordStaticCommands()
@@ -374,9 +375,26 @@ dk::Image* SwitchVideoContext::getFramebuffer()
     return &framebuffers[imageSlot];
 }
 
+dk::Image* SwitchVideoContext::getFramebuffer(int slot)
+{
+    if (slot < 0 || slot >= static_cast<int>(FRAMEBUFFERS_COUNT))
+        return nullptr;
+    return &framebuffers[slot];
+}
+
 dk::Image* SwitchVideoContext::getDepthBuffer()
 {
     return &depthBuffer;
+}
+
+int SwitchVideoContext::getImageSlot() const
+{
+    return imageSlot;
+}
+
+uint32_t SwitchVideoContext::getFramebufferGeneration() const
+{
+    return framebufferGeneration;
 }
 
 int SwitchVideoContext::allocateImageIndex() { return renderer->AllocateImageIndex(); }

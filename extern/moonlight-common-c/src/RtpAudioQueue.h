@@ -91,4 +91,5 @@ void RtpaInitializeQueue(PRTP_AUDIO_QUEUE queue);
 void RtpaCleanupQueue(PRTP_AUDIO_QUEUE queue);
 int RtpaAddPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACKET packet, uint16_t length);
 PRTP_PACKET RtpaGetQueuedPacket(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length);
+PRTP_PACKET RtpaGetQueuedPacketAlloc(PRTP_AUDIO_QUEUE queue, uint16_t customHeaderLength, uint16_t* length, void* (*allocFn)(size_t));
 void RtpaGetStats(PRTP_AUDIO_QUEUE queue, PRTP_AUDIO_STATS stats);

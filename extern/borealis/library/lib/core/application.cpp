@@ -285,6 +285,7 @@ const ControllerState& Application::getControllerState()
 void Application::processInput()
 {
     static ControllerState oldControllerState = {};
+    static bool inputsWereBlocked             = false;
 
     // Input
     static std::vector<RawTouchState> rawTouch;
@@ -295,16 +296,21 @@ void Application::processInput()
     inputManager->runloopStart();
     inputManager->updateTouchStates(&rawTouch);
     inputManager->updateMouseStates(&rawMouse);
-    inputManager->updateUnifiedControllerState(&controllerState);
 
-    if (isSwapInputKeys())
+    const bool inputsBlocked = Application::blockInputsTokens != 0;
+    if (!inputsBlocked)
     {
-        bool swapKeys[ControllerButton::_BUTTON_MAX];
-        for (int i = 0; i < ControllerButton::_BUTTON_MAX; i++)
-            swapKeys[i] = controllerState.buttons[InputManager::mapControllerState((ControllerButton)i)];
+        inputManager->updateUnifiedControllerState(&controllerState);
 
-        for (int i = 0; i < ControllerButton::_BUTTON_MAX; i++)
-            controllerState.buttons[i] = swapKeys[i];
+        if (isSwapInputKeys())
+        {
+            bool swapKeys[ControllerButton::_BUTTON_MAX];
+            for (int i = 0; i < ControllerButton::_BUTTON_MAX; i++)
+                swapKeys[i] = controllerState.buttons[InputManager::mapControllerState((ControllerButton)i)];
+
+            for (int i = 0; i < ControllerButton::_BUTTON_MAX; i++)
+                controllerState.buttons[i] = swapKeys[i];
+        }
     }
 
     static std::vector<TouchState> touchState;
@@ -406,6 +412,41 @@ void Application::processInput()
             pitch = (rand() % 10) / 10.0f + 1.0f;
         }
         Application::getAudioPlayer()->play(sound, pitch);
+    }
+
+    if (inputsBlocked)
+    {
+        inputsWereBlocked = true;
+        return;
+    }
+
+    if (inputsWereBlocked)
+    {
+        inputsWereBlocked = false;
+        for (int i = 0; i < _BUTTON_MAX; i++)
+            controllerState.repeatingButtonStop[i] = 0;
+        oldControllerState = controllerState;
+
+        const bool ctrlPressed  = inputManager->getKeyboardKeyState(BRLS_KBD_KEY_LEFT_CONTROL) || inputManager->getKeyboardKeyState(BRLS_KBD_KEY_RIGHT_CONTROL);
+        const bool altPressed   = inputManager->getKeyboardKeyState(BRLS_KBD_KEY_LEFT_ALT) || inputManager->getKeyboardKeyState(BRLS_KBD_KEY_RIGHT_ALT);
+        const bool shiftPressed = inputManager->getKeyboardKeyState(BRLS_KBD_KEY_LEFT_SHIFT) || inputManager->getKeyboardKeyState(BRLS_KBD_KEY_RIGHT_SHIFT);
+        const bool metaPressed  = inputManager->getKeyboardKeyState(BRLS_KBD_KEY_LEFT_SUPER) || inputManager->getKeyboardKeyState(BRLS_KBD_KEY_RIGHT_SUPER);
+        for (size_t i = 0; i < watchedKeys.size(); i++)
+        {
+            auto& watchedKey                    = watchedKeys[i];
+            const BrlsKeyboardScancode scancode = watchedKey.getScancode();
+            watchedKey.pressed                  = scancode != BRLS_KBD_KEY_UNKNOWN && inputManager->getKeyboardKeyState(scancode);
+            if (static_cast<bool>(watchedKey.getModifiers() & BRLS_KBD_MODIFIER_SHIFT) != shiftPressed ||
+                static_cast<bool>(watchedKey.getModifiers() & BRLS_KBD_MODIFIER_CTRL) != ctrlPressed ||
+                static_cast<bool>(watchedKey.getModifiers() & BRLS_KBD_MODIFIER_ALT) != altPressed ||
+                static_cast<bool>(watchedKey.getModifiers() & BRLS_KBD_MODIFIER_META) != metaPressed)
+            {
+                watchedKey.pressed = false;
+            }
+            watchedKey.repeatingStop = 0;
+            oldWatchedKeys[i]        = watchedKey;
+        }
+        return;
     }
 
     // Trigger controller events

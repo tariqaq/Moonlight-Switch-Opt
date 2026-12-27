@@ -238,6 +238,9 @@ class Settings : public Singleton<Settings> {
     void set_swap_joycon_stick_to_dpad(bool value) { m_swap_joycon_stick_to_dpad = value; }
     [[nodiscard]] bool swap_joycon_stick_to_dpad() const { return m_swap_joycon_stick_to_dpad; }
 
+    void set_zero_delay_combos(bool value) { m_zero_delay_combos = value; }
+    [[nodiscard]] bool zero_delay_combos() const { return m_zero_delay_combos; }
+
     void set_swap_mouse_keys(bool swap_mouse_keys) { m_swap_mouse_keys = swap_mouse_keys; }
     [[nodiscard]] bool touchscreen_mouse_mode() const { return m_touchscreen_mouse_mode; }
 
@@ -337,6 +340,7 @@ class Settings : public Singleton<Settings> {
     bool m_swap_ui_keys = false;
     ControllerType m_controller_type = ControllerType::XBOX;
     bool m_swap_joycon_stick_to_dpad = false;
+    bool m_zero_delay_combos = false;
     bool m_touchscreen_mouse_mode = false;
     bool m_swap_mouse_keys = false;
     bool m_swap_mouse_scroll = false;

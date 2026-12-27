@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/tariqaq/Moonlight-Switch-Opt?style=flat-square&color=007ec6)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
 [![Platform](https://img.shields.io/badge/Platform-Nintendo%20Switch%201-e60012?style=flat-square&logo=nintendoswitch&logoColor=white)](https://github.com/tariqaq/Moonlight-Switch-Opt/releases)
-[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1019-switch1)
+[![Renderer](https://img.shields.io/badge/Renderer-Deko3D%20%2B%20NVDEC-2ea44f?style=flat-square)](#key-optimizations-v1020-switch1)
 [![License](https://img.shields.io/github/license/tariqaq/Moonlight-Switch-Opt?style=flat-square)](LICENSE)
 
 *A Nintendo Switch 1-focused fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and the [Moonlight Game Streaming Project](https://github.com/moonlight-stream), engineered for minimum input-to-photon latency at stock handheld clocks.*
@@ -15,9 +15,9 @@
 
 ---
 
-## Performance & Benchmarks (Nintendo Switch 1 Handheld)
+## Performance & Benchmarks (Nintendo Switch 1 Handheld — `v1.0.19-switch1` Baseline)
 
-Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `HEVC`, `12.8 Mbps`, `VSync: Off (3-Buffer Mailbox)`):
+Tested on Nintendo Switch 1 in handheld mode on **`v1.0.19-switch1`** (`720p @ 60 FPS`, `HEVC`, `12.8 Mbps`, `VSync: Off (3-Buffer Mailbox)`). Physical Switch 1 hardware validation for `v1.0.20-switch1` (pre-release) is pending.
 
 ### Test Hardware Profiles
 
@@ -55,7 +55,17 @@ Tested on Nintendo Switch 1 in handheld mode (`720p @ 60 FPS`, `HEVC`, `12.8 Mbp
 
 ---
 
-## Key Optimizations (`v1.0.19-switch1`)
+## Key Optimizations (`v1.0.20-switch1` Pre-Release)
+
+> [!NOTE]
+> `v1.0.20-switch1` integrates 21 stock-clock optimizations across networking, decoding, GPU/shaders, audio, input, pacing, UI, and build configuration. All 8 host regression test suites and clean `devkitA64` builds pass; physical Switch 1 hardware validation is pending.
+
+### What's New in `v1.0.20-switch1`
+- **Network & FEC**: O(1) sequence-indexed slot array + occupancy bitset in `RtpVideoQueue` (eliminating O(N²) sorting under Wi-Fi reordering), fixed `VIDEO_SLAB_POOL` pools in `ControlStream.c`, burst `nowUs` reuse in `VideoStream.c`, and reciprocal multiply-shift replacing 64-bit `udiv` in `VideoPacketPool.h`.
+- **Decode & Pacing**: SIMD `memchr` Annex B start-code scan in `VideoDepacketizer.c`, 1 MB clamped `AVBufferPool` ceiling + precomputed `m_frame_duration_ms` in `FFmpegVideoDecoder`, unlocked `av_frame_unref()` + post-unlock condvar notify + fixed `vsyncSlipped` cadence + `streamFps`-gated supersede wait + stats-gated `recordArrival()` in `AVFrameHolder`.
+- **GPU & Shaders**: Per-`FrameMapping` descriptor slots (zero per-frame descriptor uploads/GPU cache flushes), pre-recorded static per-swapchain-slot RCAS command lists (zero dynamic CPU command recording in 2-pass EASU+RCAS), Pass 1 EASU skip on unchanged frames (`pts` guarded), `rcas_fsh` `textureOffset` (-14.1% TGSI ops), and `clarity_fsh` (-4.5% ops, -1 `TEX`/edge pixel, 5× fused `FFMA.SAT`).
+- **Audio**: Zero-copy direct Opus decode into Audren `mempool_ptr` wavebufs, hardware DSP volume (`audrvVoiceSetVolume()` for `0..100%`), and pool-backed `RtpaGetQueuedPacketAlloc()` for 100% heap-free OOO/FEC/PLC audio.
+- **Input, Threading, UI & Build**: Opt-in **Zero-Delay Local Combos** (`zero_delay_combos` setting bypassing 60 ms `ComboHold` holdback), deduplicated per-frame controller polling, `pressedVkKeys` bitset in `dropInput()`, preferred-core `affinityMask` in `PlatformStuff.c`, `system_button_thread` at `0x2C` + `UEvent` (`UINT64_MAX`), `blockInputsTokens` UI bypass in Borealis `application.cpp`, and global Release `-ffunction-sections -fdata-sections -fvisibility=hidden` + non-PIC static `enet`.
 
 ### Networking & 3-Core Threading
 - **Zero-Malloc SPSC Packet Pipeline**: Lock-free, cache-line-isolated SPSC ring buffer (`VIDEO_PACKET_RING`) with slab packet pools (`VideoPacketPool`) separating `VideoRecv` (Core 1) and `VideoProc` (Core 2) with zero per-packet `malloc`/`free`, batched wakeup barriers, and accurate socket-receive timestamps.

@@ -27,7 +27,7 @@ PLINKED_BLOCKING_QUEUE_ENTRY LbqFlushQueueItems(PLINKED_BLOCKING_QUEUE queueHead
     }
     else {
         LC_ASSERT(queueHead->tail == NULL);
-        LC_ASSERT(queueHead->currentSize == 0);
+        LC_ASSERT(atomic_load_explicit(&queueHead->currentSize, memory_order_relaxed) == 0);
     }
 
     PltUnlockMutex(&queueHead->mutex);
@@ -97,28 +97,29 @@ int LbqOfferQueueItem(PLINKED_BLOCKING_QUEUE queueHead, void* data, PLINKED_BLOC
         return LBQ_INTERRUPTED;
     }
 
-    if (queueHead->currentSize == queueHead->sizeBound) {
+    int currentSize = atomic_load_explicit(&queueHead->currentSize, memory_order_relaxed);
+    if (currentSize == queueHead->sizeBound) {
         PltUnlockMutex(&queueHead->mutex);
         return LBQ_BOUND_EXCEEDED;
     }
 
     wasEmpty = queueHead->head == NULL;
     if (wasEmpty) {
-        LC_ASSERT(queueHead->currentSize == 0);
+        LC_ASSERT(currentSize == 0);
         LC_ASSERT(queueHead->tail == NULL);
         queueHead->head = entry;
         queueHead->tail = entry;
         entry->blink = NULL;
     }
     else {
-        LC_ASSERT(queueHead->currentSize >= 1);
+        LC_ASSERT(currentSize >= 1);
         LC_ASSERT(queueHead->head != NULL);
         queueHead->tail->flink = entry;
         entry->blink = queueHead->tail;
         queueHead->tail = entry;
     }
 
-    atomic_fetch_add_explicit(&queueHead->currentSize, 1, memory_order_release);
+    atomic_store_explicit(&queueHead->currentSize, currentSize + 1, memory_order_release);
     queueHead->lifetimeSize++;
 
     bool shouldSignal = queueHead->waitingCount > 0;
@@ -180,13 +181,14 @@ int LbqPollQueueElement(PLINKED_BLOCKING_QUEUE queueHead, void** data) {
 
     entry = queueHead->head;
     queueHead->head = entry->flink;
-    atomic_fetch_sub_explicit(&queueHead->currentSize, 1, memory_order_release);
+    int newSize = atomic_load_explicit(&queueHead->currentSize, memory_order_relaxed) - 1;
+    atomic_store_explicit(&queueHead->currentSize, newSize, memory_order_release);
     if (queueHead->head == NULL) {
-        LC_ASSERT(queueHead->currentSize == 0);
+        LC_ASSERT(newSize == 0);
         queueHead->tail = NULL;
     }
     else {
-        LC_ASSERT(queueHead->currentSize != 0);
+        LC_ASSERT(newSize != 0);
         queueHead->head->blink = NULL;
     }
 
@@ -233,13 +235,14 @@ int LbqWaitForQueueElement(PLINKED_BLOCKING_QUEUE queueHead, void** data) {
 
     entry = queueHead->head;
     queueHead->head = entry->flink;
-    atomic_fetch_sub_explicit(&queueHead->currentSize, 1, memory_order_release);
+    int newSize = atomic_load_explicit(&queueHead->currentSize, memory_order_relaxed) - 1;
+    atomic_store_explicit(&queueHead->currentSize, newSize, memory_order_release);
     if (queueHead->head == NULL) {
-        LC_ASSERT(queueHead->currentSize == 0);
+        LC_ASSERT(newSize == 0);
         queueHead->tail = NULL;
     }
     else {
-        LC_ASSERT(queueHead->currentSize != 0);
+        LC_ASSERT(newSize != 0);
         queueHead->head->blink = NULL;
     }
 

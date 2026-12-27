@@ -9,7 +9,7 @@ layout (binding = 1) uniform sampler2D plane1; // NV12 Chroma (RG8_Unorm, half-r
 layout (std140, binding = 0) uniform ClarityUniforms
 {
     mat3 yuvmat;       // Exact BT.601 / BT.709 / BT.2020 (limited/full)
-    vec4 offset_pad;   // xyz = YUV offset, w = unused
+    vec4 offset_pad;   // xyz = YUV offset, w = -lumaOffset * lumaRangeScale
     vec4 frame_info;   // xy = frameSize, zw = invFrameSize
     vec4 clarity_ctrl; // x = sharpness, y = artifactThreshold, z = chromaSharpness, w = downscaleMode
     vec4 deband_ctrl;  // x = ditherEnabled, y = ditherStrength, z = lumaRangeScale, w = invLumaRangeScale
@@ -84,12 +84,10 @@ float sampleCatmullRomLuma(vec2 uv, out float yN, out float yS, out float yW, ou
 // while reducing exactly to standard bilinear interpolation on flat surfaces.
 vec2 sampleEdgeAlignedChroma(vec2 uv, float yRef, float localContrast, float chromaSharpness)
 {
-    vec2 chromaBilinear = texture(plane1, uv).rg;
-
     // Coherent warp skip on flat surfaces (sky, walls, gradients): zero extra taps.
     float edgeBlend = smoothstep(0.015, 0.055, localContrast) * chromaSharpness;
     if (edgeBlend <= 0.001) {
-        return chromaBilinear;
+        return texture(plane1, uv).rg;
     }
 
     vec2 chromaSize = 0.5 * u.frame_info.xy;
@@ -124,6 +122,7 @@ vec2 sampleEdgeAlignedChroma(vec2 uv, float yRef, float localContrast, float chr
     vec4 cb = textureGather(plane1, uvGather, 0);
     vec4 cr = textureGather(plane1, uvGather, 1);
 
+    vec2 chromaBilinear = vec2(dot(cb, bil), dot(cr, bil));
     vec2 chromaEdge = vec2(dot(cb, wVec), dot(cr, wVec)) /
                       max(dot(wVec, vec4(1.0)), 1e-5);
 
@@ -150,22 +149,21 @@ void main()
         if (doDownscale) {
             yC = sampleCatmullRomLuma(uv, yN, yS, yW, yE);
         } else {
-            vec2 invSize = u.frame_info.zw;
             yC = texture(plane0, uv).r;
-            yN = texture(plane0, uv + vec2(0.0, -invSize.y)).r;
-            yS = texture(plane0, uv + vec2(0.0,  invSize.y)).r;
-            yW = texture(plane0, uv + vec2(-invSize.x, 0.0)).r;
-            yE = texture(plane0, uv + vec2( invSize.x, 0.0)).r;
+            yN = textureOffset(plane0, uv, ivec2(0, -1)).r;
+            yS = textureOffset(plane0, uv, ivec2(0,  1)).r;
+            yW = textureOffset(plane0, uv, ivec2(-1, 0)).r;
+            yE = textureOffset(plane0, uv, ivec2( 1, 0)).r;
         }
 
         // Normalize luma to [0, 1] across limited/full range for consistent contrast gating.
-        float lumaOffset = u.offset_pad.x;
         float lumaScale = u.deband_ctrl.z;
-        float yCN = clamp((yC - lumaOffset) * lumaScale, 0.0, 1.0);
-        float yNN = clamp((yN - lumaOffset) * lumaScale, 0.0, 1.0);
-        float ySN = clamp((yS - lumaOffset) * lumaScale, 0.0, 1.0);
-        float yWN = clamp((yW - lumaOffset) * lumaScale, 0.0, 1.0);
-        float yEN = clamp((yE - lumaOffset) * lumaScale, 0.0, 1.0);
+        float lumaBias = u.offset_pad.w;
+        float yCN = clamp(fma(yC, lumaScale, lumaBias), 0.0, 1.0);
+        float yNN = clamp(fma(yN, lumaScale, lumaBias), 0.0, 1.0);
+        float ySN = clamp(fma(yS, lumaScale, lumaBias), 0.0, 1.0);
+        float yWN = clamp(fma(yW, lumaScale, lumaBias), 0.0, 1.0);
+        float yEN = clamp(fma(yE, lumaScale, lumaBias), 0.0, 1.0);
 
         float mn = min(yCN, min(min(yNN, ySN), min(yWN, yEN)));
         float mx = max(yCN, max(max(yNN, ySN), max(yWN, yEN)));

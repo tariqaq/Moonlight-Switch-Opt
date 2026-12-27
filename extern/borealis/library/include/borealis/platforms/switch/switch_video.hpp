@@ -61,7 +61,10 @@ class SwitchVideoContext : public VideoContext
     dk::Queue getQueue();
 
     dk::Image* getFramebuffer();
+    dk::Image* getFramebuffer(int slot);
     dk::Image* getDepthBuffer();
+    int getImageSlot() const;
+    uint32_t getFramebufferGeneration() const;
 
     int allocateImageIndex();
     bool freeImageIndex(int index);
@@ -85,7 +88,8 @@ class SwitchVideoContext : public VideoContext
     void destroyFramebufferResources();
 
     float framebufferWidth, framebufferHeight;
-    int imageSlot;
+    int imageSlot = 0;
+    uint32_t framebufferGeneration = 0;
 
     dk::UniqueDevice device;
     dk::UniqueQueue queue;

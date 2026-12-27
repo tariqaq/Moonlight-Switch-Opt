@@ -110,15 +110,12 @@ static void applySwitchThreadHints(const char* name) {
         }
 
         if (targetCore >= 0) {
-            u32 targetMask = (u32)(1U << targetCore);
-            maskRc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, targetCore, targetMask);
+            // Set ideal core to targetCore while keeping the full process affinity mask
+            // so Horizon OS prefers targetCore and can spill to another core when busy.
+            maskRc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, targetCore, (u32)affinityMask);
             if (R_FAILED(maskRc)) {
-                // Fall back to keeping the process affinity mask with the target ideal core.
-                maskRc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, targetCore, (u32)affinityMask);
-                if (R_FAILED(maskRc)) {
-                    Limelog("Switch thread '%s': svcSetThreadCoreMask(core=%d, mask=0x%x) failed: 0x%x\n",
-                            name, (int)targetCore, (unsigned)affinityMask, (unsigned)maskRc);
-                }
+                Limelog("Switch thread '%s': svcSetThreadCoreMask(core=%d, mask=0x%x) failed: 0x%x\n",
+                        name, (int)targetCore, (unsigned)affinityMask, (unsigned)maskRc);
             }
         }
     }

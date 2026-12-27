@@ -26,16 +26,6 @@ void freeFrameQueue(std::queue<AVFrame*>& frames) {
     }
 }
 
-void recycleFrame(std::queue<AVFrame*>& freeQueue, AVFrame*& frame) {
-    if (!frame) {
-        return;
-    }
-
-    av_frame_unref(frame);
-    freeQueue.push(frame);
-    frame = nullptr;
-}
-
 } // namespace
 
 AVFrameQueue::AVFrameQueue() {}
@@ -53,315 +43,373 @@ size_t AVFrameQueue::capacityFor(size_t configuredQueueSize) {
 }
 
 bool AVFrameQueue::push(AVFrame* item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
     if (!item) {
         return false;
     }
 
-    if (transferOwnership) {
-        return pushTransferredLocked(item);
+    bool shouldNotify = false;
+    bool result = false;
+    DetachedFrames detached;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        if (transferOwnership) {
+            result = pushTransferredLocked(item, shouldNotify, detached);
+        } else {
+            AVFrame* queuedFrame = acquireFrameLocked();
+            if (!queuedFrame) {
+                return false;
+            }
+
+            if (av_frame_ref(queuedFrame, item) < 0) {
+                av_frame_free(&queuedFrame);
+                return false;
+            }
+
+            result = pushTransferredLocked(queuedFrame, shouldNotify, detached);
+        }
     }
 
-    AVFrame* queuedFrame = acquireFrameLocked();
-    if (!queuedFrame) {
-        return false;
+    if (shouldNotify) {
+        m_frameReadyCv.notify_one();
     }
-
-    if (av_frame_ref(queuedFrame, item) < 0) {
-        av_frame_free(&queuedFrame);
-        return false;
-    }
-
-    return pushTransferredLocked(queuedFrame);
+    unrefAndReturnFrames(detached);
+    return result;
 }
 
 bool AVFrameQueue::pushTransferred(AVFrame* item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return pushTransferredLocked(item);
+    bool shouldNotify = false;
+    bool result = false;
+    DetachedFrames detached;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        result = pushTransferredLocked(item, shouldNotify, detached);
+    }
+
+    if (shouldNotify) {
+        m_frameReadyCv.notify_one();
+    }
+    unrefAndReturnFrames(detached);
+    return result;
 }
 
 AVFrame* AVFrameQueue::pushTransferredAndAcquire(AVFrame* item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    pushTransferredLocked(item);
-    return acquireFrameLocked();
+    bool shouldNotify = false;
+    AVFrame* nextFrame = nullptr;
+    DetachedFrames detached;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        pushTransferredLocked(item, shouldNotify, detached);
+        if (detached.empty()) {
+            nextFrame = acquireFrameLocked();
+        }
+    }
+
+    if (shouldNotify) {
+        m_frameReadyCv.notify_one();
+    }
+
+    if (!nextFrame && !detached.empty()) {
+        // Reuse the last detached frame directly after unref outside m_mutex.
+        // Popping from the back makes detached.empty() true in the common 1-frame
+        // case, avoiding a redundant second m_mutex lock in unrefAndReturnFrames().
+        if (!detached.overflow.empty()) {
+            nextFrame = detached.overflow.back();
+            detached.overflow.pop_back();
+        } else {
+            nextFrame = detached.inlineBuf[--detached.inlineCount];
+            detached.inlineBuf[detached.inlineCount] = nullptr;
+        }
+        av_frame_unref(nextFrame);
+    }
+    unrefAndReturnFrames(detached);
+    return nextFrame;
 }
 
 AVFrame* AVFrameQueue::pop(bool* consumed) {
-    std::unique_lock<std::mutex> lock(m_mutex);
+    DetachedFrames detached;
+    AVFrame* result = nullptr;
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
 
-    if (consumed) {
-        *consumed = false;
-    }
+        if (consumed) {
+            *consumed = false;
+        }
 
-    auto now = std::chrono::steady_clock::now();
-    updateFrameCounterLocked(now);
-    updateDrawIntervalWindowLocked(now);
+        const auto entryNow = std::chrono::steady_clock::now();
+        auto now = entryNow;
+        updateFrameCounterLocked(now);
+        updateDrawIntervalWindowLocked(now);
 
-    if (lowLatencyMode) {
-        if (!vsyncEnabled) {
-            // VSync Off (frame-driven present): block up to 20 ms waiting for
-            // the next decoded frame (50 Hz floor when static/paused while
-            // absorbing normal 60 FPS arrival jitter of 16.0-19.0 ms without
-            // spurious timeouts).
-            if (queue.empty()) {
-                m_waitingForFrame = true;
-                m_frameReadyCv.wait_for(
-                    lock, std::chrono::milliseconds(20),
-                    [this] {
-                        return !queue.empty() || !lowLatencyMode || vsyncEnabled;
-                    });
-                m_waitingForFrame = false;
-                if (!lowLatencyMode) {
-                    pushesSincePop = 0;
-                    return bufferFrame;
-                }
-                if (!queue.empty()) {
-                    jitCatchStat++;
-                    now = std::chrono::steady_clock::now();
-                    updateFrameCounterLocked(now);
-                } else if (bufferFrame != nullptr) {
-                    jitTimeoutStat++;
-                }
-            }
-        } else {
-            // Ultra-Low-Latency mode with VSync On:
-            // - If queue is empty, wait up to 5 ms for NVDEC to finish a frame.
-            // - If the queued frame is already >=12 ms old, wait up to 2.5 ms
-            //   for a fresher frame to supersede it.
-            // - If the previous VSync already slipped (>18 ms), skip waiting so
-            //   the swapchain catches up immediately instead of compounding slips.
-            const bool vsyncSlipped =
-                lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
-                (now - lastLowLatencyPop) > std::chrono::milliseconds(18);
-            if (vsyncSlipped) {
-                vsyncSlipStat++;
-            }
-            if (bufferFrame != nullptr && !vsyncSlipped) {
+        if (lowLatencyMode) {
+            if (!vsyncEnabled) {
+                // VSync Off (frame-driven present): block up to 20 ms waiting for
+                // the next decoded frame (50 Hz floor when static/paused while
+                // absorbing normal 60 FPS arrival jitter of 16.0-19.0 ms without
+                // spurious timeouts).
                 if (queue.empty()) {
                     m_waitingForFrame = true;
                     m_frameReadyCv.wait_for(
-                        lock, std::chrono::milliseconds(5),
+                        lock, std::chrono::milliseconds(20),
                         [this] {
-                            return !queue.empty() || !lowLatencyMode ||
-                                   bufferFrame == nullptr;
+                            return !queue.empty() || !lowLatencyMode || vsyncEnabled;
                         });
                     m_waitingForFrame = false;
                     if (!lowLatencyMode) {
                         pushesSincePop = 0;
                         return bufferFrame;
                     }
+                    now = std::chrono::steady_clock::now();
+                    updateFrameCounterLocked(now);
                     if (!queue.empty()) {
                         jitCatchStat++;
-                        now = std::chrono::steady_clock::now();
-                        updateFrameCounterLocked(now);
-                    } else {
+                    } else if (bufferFrame != nullptr) {
                         jitTimeoutStat++;
                     }
-                } else if (!queuePushTimes.empty() &&
-                           (now - queuePushTimes.front()) >= std::chrono::milliseconds(12)) {
-                    const size_t initialPushes = pushesSincePop;
-                    m_waitingForFrame = true;
-                    m_frameReadyCv.wait_for(
-                        lock, std::chrono::microseconds(2500),
-                        [this, initialPushes] {
-                            return pushesSincePop > initialPushes ||
-                                   !lowLatencyMode ||
-                                   bufferFrame == nullptr;
-                        });
-                    m_waitingForFrame = false;
-                    if (!lowLatencyMode) {
-                        pushesSincePop = 0;
-                        return bufferFrame;
-                    }
-                    if (pushesSincePop > initialPushes) {
-                        jitCatchStat++;
+                }
+            } else {
+                // Ultra-Low-Latency mode with VSync On:
+                // - If queue is empty, wait up to 5 ms for NVDEC to finish a frame.
+                // - If the queued frame is already >=12 ms old (on >=55 FPS streams),
+                //   wait up to 2.5 ms for a fresher frame to supersede it.
+                // - If the previous VSync already slipped (>18 ms between pop entries),
+                //   skip waiting so the swapchain catches up immediately instead of
+                //   compounding slips.
+                const bool vsyncSlipped =
+                    lastLowLatencyPop != std::chrono::steady_clock::time_point{} &&
+                    (entryNow - lastLowLatencyPop) > std::chrono::milliseconds(18);
+                if (vsyncSlipped) {
+                    vsyncSlipStat++;
+                }
+                if (bufferFrame != nullptr && !vsyncSlipped) {
+                    if (queue.empty()) {
+                        m_waitingForFrame = true;
+                        m_frameReadyCv.wait_for(
+                            lock, std::chrono::milliseconds(5),
+                            [this] {
+                                return !queue.empty() || !lowLatencyMode ||
+                                       bufferFrame == nullptr;
+                            });
+                        m_waitingForFrame = false;
+                        if (!lowLatencyMode) {
+                            pushesSincePop = 0;
+                            return bufferFrame;
+                        }
                         now = std::chrono::steady_clock::now();
                         updateFrameCounterLocked(now);
+                        if (!queue.empty()) {
+                            jitCatchStat++;
+                        } else {
+                            jitTimeoutStat++;
+                        }
+                    } else if ((streamFps == 0 || streamFps >= 55) &&
+                               !queuePushTimes.empty() &&
+                               (now - queuePushTimes.front()) >= std::chrono::milliseconds(12)) {
+                        const size_t initialPushes = pushesSincePop;
+                        m_waitingForFrame = true;
+                        m_frameReadyCv.wait_for(
+                            lock, std::chrono::microseconds(2500),
+                            [this, initialPushes] {
+                                return pushesSincePop > initialPushes ||
+                                       !lowLatencyMode ||
+                                       bufferFrame == nullptr;
+                            });
+                        m_waitingForFrame = false;
+                        if (!lowLatencyMode) {
+                            pushesSincePop = 0;
+                            return bufferFrame;
+                        }
+                        now = std::chrono::steady_clock::now();
+                        updateFrameCounterLocked(now);
+                        if (pushesSincePop > initialPushes) {
+                            jitCatchStat++;
+                        }
                     }
                 }
             }
-        }
 
-        pushesSincePop = 0;
+            pushesSincePop = 0;
 
-        if (queue.empty()) {
-            if (bufferFrame) {
-                fakeFrameUsedStat++;
-                emptyQueueStat++;
+            if (queue.empty()) {
+                if (bufferFrame) {
+                    fakeFrameUsedStat++;
+                    emptyQueueStat++;
+                }
+                lastLowLatencyPop = entryNow;
+                return bufferFrame;
             }
-            lastLowLatencyPop = now;
-            return bufferFrame;
-        }
 
-        recycleFrame(freeQueue, bufferFrame);
-        while (queue.size() > 1) {
-            AVFrame* skippedFrame = queue.front();
+            detached.push(bufferFrame);
+            while (queue.size() > 1) {
+                AVFrame* skippedFrame = queue.front();
+                queue.pop();
+                if (!queuePushTimes.empty()) {
+                    queuePushTimes.pop();
+                }
+                detached.push(skippedFrame);
+                framesDroppedStat++;
+                pacingSkipStat++;
+            }
+
+            bufferFrame = queue.front();
             queue.pop();
             if (!queuePushTimes.empty()) {
+                recordQueueWaitLocked(queuePushTimes.front(), now);
                 queuePushTimes.pop();
             }
-            recycleFrame(freeQueue, skippedFrame);
-            framesDroppedStat++;
-            pacingSkipStat++;
-        }
 
-        bufferFrame = queue.front();
-        queue.pop();
-        if (!queuePushTimes.empty()) {
-            recordQueueWaitLocked(queuePushTimes.front(), now);
-            queuePushTimes.pop();
-        }
-
-        if (consumed) {
-            *consumed = true;
-        }
-        localClockPacedFrameStat++;
-        countPresentedLocked(bufferFrame, now);
-        lastLowLatencyPop = now;
-        return bufferFrame;
-    }
-
-    pushesSincePop = 0;
-
-    if (!drawClockStarted) {
-        lastDraw = now;
-        drawClockStarted = true;
-    } else {
-        const auto drawInterval =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastDraw);
-        lastDraw = now;
-
-        // App suspension and debugger pauses must not turn into a large burst
-        // of overdue video frames when drawing resumes.
-        if (drawInterval <= std::chrono::nanoseconds::zero() ||
-            drawInterval > std::chrono::milliseconds(250)) {
-            averageDrawInterval = std::chrono::nanoseconds::zero();
-            frameCredit = 0.0;
-            playoutResyncNeeded = true;
-        } else if (averageDrawInterval == std::chrono::nanoseconds::zero()) {
-            averageDrawInterval = drawInterval;
-        } else {
-            averageDrawInterval =
-                (averageDrawInterval * 15 + drawInterval) / 16;
-        }
-    }
-
-    if (startupBuffering && queue.size() <= targetBufferedFrames) {
-        if (bufferFrame) {
-            fakeFrameUsedStat++;
-            rebufferHoldStat++;
-        }
-        return bufferFrame;
-    }
-
-    if (startupBuffering) {
-        // Establish a small jitter reserve once at startup. Rebuilding the
-        // whole reserve after every ordinary miss batches a variable-rate
-        // source into visible freeze-and-catch-up cycles.
-        startupBuffering = false;
-        frameCredit = 0.0;
-        playoutResyncNeeded = true;
-    }
-
-    size_t dueFrames = 0;
-    const bool backlogResync = limit > 0 && queue.size() >= limit;
-    if ((playoutResyncNeeded || backlogResync) && !queue.empty()) {
-        // Resume immediately after a real miss. If latency has reached the
-        // hard limit, discard the stale backlog once instead of repeatedly
-        // overflowing the oldest frame while playback remains frozen.
-        trimToPlayoutWindowLocked();
-        if (backlogResync) {
-            resetArrivalRateEstimatorLocked();
-        }
-        playoutResyncNeeded = false;
-        frameCredit = 0.0;
-        playoutResyncStat++;
-        dueFrames = 1;
-    } else if (arrivalRateSamples == 0 ||
-               adaptiveFrameInterval <= std::chrono::nanoseconds::zero() ||
-               averageDrawInterval <= std::chrono::nanoseconds::zero()) {
-        // During the short measurement warm-up, consume only above the jitter
-        // reserve. This follows arrivals without assuming configured FPS is
-        // the FPS the host is actually producing.
-        dueFrames = queue.size() > targetBufferedFrames ? 1 : 0;
-    } else if (adaptiveFrameInterval > std::chrono::nanoseconds::zero() &&
-               averageDrawInterval > std::chrono::nanoseconds::zero()) {
-        const double baseFramesPerDraw =
-            static_cast<double>(averageDrawInterval.count()) /
-            static_cast<double>(adaptiveFrameInterval.count());
-        const double desiredDepth =
-            static_cast<double>(targetBufferedFrames + 1);
-        const double depthError =
-            static_cast<double>(queue.size()) - desiredDepth;
-        const double occupancyCorrection = std::clamp(
-            depthError * kOccupancyCorrectionPerFrame,
-            -kMaximumOccupancyCorrection, kMaximumOccupancyCorrection);
-        const double framesPerDraw =
-            std::max(0.0, baseFramesPerDraw + occupancyCorrection);
-
-        if (baseFramesPerDraw >= 0.98 && baseFramesPerDraw <= 1.02 &&
-            depthError == 0.0) {
-            frameCredit = 0.0;
-            dueFrames = 1;
-        } else {
-            frameCredit += framesPerDraw;
-            const size_t wholeFrames = static_cast<size_t>(frameCredit);
-            frameCredit -= static_cast<double>(wholeFrames);
-            dueFrames = std::min(wholeFrames, limit);
-        }
-    }
-
-    if (dueFrames == 0) {
-        scheduledHoldStat++;
-        return bufferFrame;
-    }
-
-    if (queue.empty()) {
-        if (bufferFrame) {
-            fakeFrameUsedStat++;
-            emptyQueueStat++;
-        }
-        frameCredit = 0.0;
-        playoutResyncNeeded = true;
-        // The measured cadence may now be too high because the host FPS fell.
-        // Relearn it from fresh arrivals while occupancy pacing protects the
-        // jitter reserve, rather than causing repeated underflow/resume cycles.
-        resetArrivalRateEstimatorLocked();
-        return bufferFrame;
-    }
-
-    const size_t consumeCount = std::min(queue.size(), dueFrames);
-
-    recycleFrame(freeQueue, bufferFrame);
-    for (size_t i = 0; i < consumeCount; i++) {
-        AVFrame* item = queue.front();
-        queue.pop();
-        std::chrono::steady_clock::time_point pushTime{};
-        if (!queuePushTimes.empty()) {
-            pushTime = queuePushTimes.front();
-            queuePushTimes.pop();
-        }
-
-        if (i + 1 < consumeCount) {
-            recycleFrame(freeQueue, item);
-            framesDroppedStat++;
-            pacingSkipStat++;
-        } else {
-            bufferFrame = item;
-            if (pushTime != std::chrono::steady_clock::time_point{}) {
-                recordQueueWaitLocked(pushTime, now);
+            if (consumed) {
+                *consumed = true;
             }
+            localClockPacedFrameStat++;
+            countPresentedLocked(bufferFrame, now);
+            lastLowLatencyPop = entryNow;
+            result = bufferFrame;
+        } else {
+            pushesSincePop = 0;
+
+            if (!drawClockStarted) {
+                lastDraw = now;
+                drawClockStarted = true;
+            } else {
+                const auto drawInterval =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastDraw);
+                lastDraw = now;
+
+                // App suspension and debugger pauses must not turn into a large burst
+                // of overdue video frames when drawing resumes.
+                if (drawInterval <= std::chrono::nanoseconds::zero() ||
+                    drawInterval > std::chrono::milliseconds(250)) {
+                    averageDrawInterval = std::chrono::nanoseconds::zero();
+                    frameCredit = 0.0;
+                    playoutResyncNeeded = true;
+                } else if (averageDrawInterval == std::chrono::nanoseconds::zero()) {
+                    averageDrawInterval = drawInterval;
+                } else {
+                    averageDrawInterval =
+                        (averageDrawInterval * 15 + drawInterval) / 16;
+                }
+            }
+
+            if (startupBuffering && queue.size() <= targetBufferedFrames) {
+                if (bufferFrame) {
+                    fakeFrameUsedStat++;
+                    rebufferHoldStat++;
+                }
+                return bufferFrame;
+            }
+
+            if (startupBuffering) {
+                // Establish a small jitter reserve once at startup. Rebuilding the
+                // whole reserve after every ordinary miss batches a variable-rate
+                // source into visible freeze-and-catch-up cycles.
+                startupBuffering = false;
+                frameCredit = 0.0;
+                playoutResyncNeeded = true;
+            }
+
+            size_t dueFrames = 0;
+            const bool backlogResync = limit > 0 && queue.size() >= limit;
+            if ((playoutResyncNeeded || backlogResync) && !queue.empty()) {
+                // Resume immediately after a real miss. If latency has reached the
+                // hard limit, discard the stale backlog once instead of repeatedly
+                // overflowing the oldest frame while playback remains frozen.
+                trimToPlayoutWindowLocked(detached);
+                if (backlogResync) {
+                    resetArrivalRateEstimatorLocked();
+                }
+                playoutResyncNeeded = false;
+                frameCredit = 0.0;
+                playoutResyncStat++;
+                dueFrames = 1;
+            } else if (arrivalRateSamples == 0 ||
+                       adaptiveFrameInterval <= std::chrono::nanoseconds::zero() ||
+                       averageDrawInterval <= std::chrono::nanoseconds::zero()) {
+                // During the short measurement warm-up, consume only above the jitter
+                // reserve. This follows arrivals without assuming configured FPS is
+                // the FPS the host is actually producing.
+                dueFrames = queue.size() > targetBufferedFrames ? 1 : 0;
+            } else if (adaptiveFrameInterval > std::chrono::nanoseconds::zero() &&
+                       averageDrawInterval > std::chrono::nanoseconds::zero()) {
+                const double baseFramesPerDraw =
+                    static_cast<double>(averageDrawInterval.count()) /
+                    static_cast<double>(adaptiveFrameInterval.count());
+                const double desiredDepth =
+                    static_cast<double>(targetBufferedFrames + 1);
+                const double depthError =
+                    static_cast<double>(queue.size()) - desiredDepth;
+                const double occupancyCorrection = std::clamp(
+                    depthError * kOccupancyCorrectionPerFrame,
+                    -kMaximumOccupancyCorrection, kMaximumOccupancyCorrection);
+                const double framesPerDraw =
+                    std::max(0.0, baseFramesPerDraw + occupancyCorrection);
+
+                if (baseFramesPerDraw >= 0.98 && baseFramesPerDraw <= 1.02 &&
+                    depthError == 0.0) {
+                    frameCredit = 0.0;
+                    dueFrames = 1;
+                } else {
+                    frameCredit += framesPerDraw;
+                    const size_t wholeFrames = static_cast<size_t>(frameCredit);
+                    frameCredit -= static_cast<double>(wholeFrames);
+                    dueFrames = std::min(wholeFrames, limit);
+                }
+            }
+
+            if (dueFrames == 0) {
+                scheduledHoldStat++;
+                return bufferFrame;
+            }
+
+            if (queue.empty()) {
+                if (bufferFrame) {
+                    fakeFrameUsedStat++;
+                    emptyQueueStat++;
+                }
+                frameCredit = 0.0;
+                playoutResyncNeeded = true;
+                // The measured cadence may now be too high because the host FPS fell.
+                // Relearn it from fresh arrivals while occupancy pacing protects the
+                // jitter reserve, rather than causing repeated underflow/resume cycles.
+                resetArrivalRateEstimatorLocked();
+                return bufferFrame;
+            }
+
+            const size_t consumeCount = std::min(queue.size(), dueFrames);
+
+            detached.push(bufferFrame);
+            for (size_t i = 0; i < consumeCount; i++) {
+                AVFrame* item = queue.front();
+                queue.pop();
+                std::chrono::steady_clock::time_point pushTime{};
+                if (!queuePushTimes.empty()) {
+                    pushTime = queuePushTimes.front();
+                    queuePushTimes.pop();
+                }
+
+                if (i + 1 < consumeCount) {
+                    detached.push(item);
+                    framesDroppedStat++;
+                    pacingSkipStat++;
+                } else {
+                    bufferFrame = item;
+                    if (pushTime != std::chrono::steady_clock::time_point{}) {
+                        recordQueueWaitLocked(pushTime, now);
+                    }
+                }
+            }
+
+            if (consumed) {
+                *consumed = true;
+            }
+            localClockPacedFrameStat++;
+            countPresentedLocked(bufferFrame, now);
+            result = bufferFrame;
         }
     }
 
-    if (consumed) {
-        *consumed = true;
-    }
-    localClockPacedFrameStat++;
-    countPresentedLocked(bufferFrame, now);
-
-    return bufferFrame;
+    unrefAndReturnFrames(detached);
+    return result;
 }
 
 AVFrame* AVFrameQueue::acquireWriteFrame() {
@@ -370,8 +418,13 @@ AVFrame* AVFrameQueue::acquireWriteFrame() {
 }
 
 void AVFrameQueue::recycleWriteFrame(AVFrame*& frame) {
+    if (!frame) {
+        return;
+    }
+    av_frame_unref(frame);
     std::lock_guard<std::mutex> lock(m_mutex);
-    recycleFrame(freeQueue, frame);
+    freeQueue.push(frame);
+    frame = nullptr;
 }
 
 void AVFrameQueue::configure(
@@ -422,44 +475,51 @@ void AVFrameQueue::configure(
 }
 
 void AVFrameQueue::setLowLatencyMode(bool enabled) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (lowLatencyMode == enabled) {
-        return;
+    bool shouldNotify = false;
+    DetachedFrames detached;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (lowLatencyMode == enabled) {
+            return;
+        }
+
+        lowLatencyMode = enabled;
+        lastLowLatencyPop = {};
+        frameCredit = 0.0;
+        if (lowLatencyMode) {
+            limit = 1;
+            targetBufferedFrames = 0;
+            startupBuffering = false;
+            playoutResyncNeeded = false;
+            while (queue.size() > 1) {
+                AVFrame* droppedFrame = queue.front();
+                queue.pop();
+                if (!queuePushTimes.empty()) {
+                    queuePushTimes.pop();
+                }
+                detached.push(droppedFrame);
+                framesDroppedStat++;
+                pacingSkipStat++;
+            }
+        } else {
+            limit = capacityFor(kSmoothQueueSize);
+            if (configuredCapacityLimit) {
+                limit = std::min(limit, configuredCapacityLimit);
+            }
+            targetBufferedFrames = std::min<size_t>(kSmoothQueueSize - 1, limit - 1);
+            drawClockStarted = false;
+            averageDrawInterval = std::chrono::nanoseconds::zero();
+            startupBuffering = true;
+            playoutResyncNeeded = true;
+            resetArrivalRateEstimatorLocked();
+        }
+        shouldNotify = m_waitingForFrame;
     }
 
-    lowLatencyMode = enabled;
-    lastLowLatencyPop = {};
-    frameCredit = 0.0;
-    if (lowLatencyMode) {
-        limit = 1;
-        targetBufferedFrames = 0;
-        startupBuffering = false;
-        playoutResyncNeeded = false;
-        while (queue.size() > 1) {
-            AVFrame* droppedFrame = queue.front();
-            queue.pop();
-            if (!queuePushTimes.empty()) {
-                queuePushTimes.pop();
-            }
-            recycleFrame(freeQueue, droppedFrame);
-            framesDroppedStat++;
-            pacingSkipStat++;
-        }
-    } else {
-        limit = capacityFor(kSmoothQueueSize);
-        if (configuredCapacityLimit) {
-            limit = std::min(limit, configuredCapacityLimit);
-        }
-        targetBufferedFrames = std::min<size_t>(kSmoothQueueSize - 1, limit - 1);
-        drawClockStarted = false;
-        averageDrawInterval = std::chrono::nanoseconds::zero();
-        startupBuffering = true;
-        playoutResyncNeeded = true;
-        resetArrivalRateEstimatorLocked();
-    }
-    if (m_waitingForFrame) {
+    if (shouldNotify) {
         m_frameReadyCv.notify_all();
     }
+    unrefAndReturnFrames(detached);
 }
 
 bool AVFrameQueue::isLowLatencyMode() const {
@@ -468,12 +528,16 @@ bool AVFrameQueue::isLowLatencyMode() const {
 }
 
 void AVFrameQueue::setVsyncEnabled(bool enabled) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (vsyncEnabled == enabled) {
-        return;
+    bool shouldNotify = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (vsyncEnabled == enabled) {
+            return;
+        }
+        vsyncEnabled = enabled;
+        shouldNotify = m_waitingForFrame;
     }
-    vsyncEnabled = enabled;
-    if (m_waitingForFrame) {
+    if (shouldNotify) {
         m_frameReadyCv.notify_all();
     }
 }
@@ -633,7 +697,7 @@ AVFrame* AVFrameQueue::acquireFrameLocked() {
     return av_frame_alloc();
 }
 
-bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
+bool AVFrameQueue::pushTransferredLocked(AVFrame* item, bool& shouldNotify, DetachedFrames& detached) {
     if (!item) {
         return false;
     }
@@ -653,13 +717,11 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
             if (!queuePushTimes.empty()) {
                 queuePushTimes.pop();
             }
-            recycleFrame(freeQueue, droppedFrame);
+            detached.push(droppedFrame);
             framesDroppedStat++;
             overflowDropStat++;
         }
-        if (m_waitingForFrame) {
-            m_frameReadyCv.notify_one();
-        }
+        shouldNotify = m_waitingForFrame;
         return true;
     }
 
@@ -673,7 +735,7 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
             if (!queuePushTimes.empty()) {
                 queuePushTimes.pop();
             }
-            recycleFrame(freeQueue, droppedFrame);
+            detached.push(droppedFrame);
             framesDroppedStat++;
             overflowDropStat++;
         }
@@ -682,6 +744,38 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item) {
     }
 
     return true;
+}
+
+void AVFrameQueue::unrefAndReturnFrames(DetachedFrames& detached) {
+    if (detached.empty()) {
+        return;
+    }
+
+    for (size_t i = 0; i < detached.inlineCount; ++i) {
+        if (detached.inlineBuf[i]) {
+            av_frame_unref(detached.inlineBuf[i]);
+        }
+    }
+    for (AVFrame* frame : detached.overflow) {
+        if (frame) {
+            av_frame_unref(frame);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (size_t i = 0; i < detached.inlineCount; ++i) {
+        if (detached.inlineBuf[i]) {
+            freeQueue.push(detached.inlineBuf[i]);
+            detached.inlineBuf[i] = nullptr;
+        }
+    }
+    detached.inlineCount = 0;
+    for (AVFrame* frame : detached.overflow) {
+        if (frame) {
+            freeQueue.push(frame);
+        }
+    }
+    detached.overflow.clear();
 }
 
 void AVFrameQueue::recordArrivalLocked(
@@ -746,7 +840,7 @@ void AVFrameQueue::resetArrivalRateEstimatorLocked() {
     adaptiveFrameInterval = std::chrono::nanoseconds::zero();
 }
 
-void AVFrameQueue::trimToPlayoutWindowLocked() {
+void AVFrameQueue::trimToPlayoutWindowLocked(DetachedFrames& detached) {
     const size_t keepFrames = targetBufferedFrames + 1;
     while (queue.size() > keepFrames) {
         AVFrame* droppedFrame = queue.front();
@@ -754,7 +848,7 @@ void AVFrameQueue::trimToPlayoutWindowLocked() {
         if (!queuePushTimes.empty()) {
             queuePushTimes.pop();
         }
-        recycleFrame(freeQueue, droppedFrame);
+        detached.push(droppedFrame);
         framesDroppedStat++;
         pacingSkipStat++;
     }
@@ -858,60 +952,69 @@ void AVFrameQueue::countPresentedLocked(const AVFrame* frame, std::chrono::stead
 }
 
 void AVFrameQueue::cleanup() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    arrivals = {};
-    nextArrival = 0;
-    counterStart = {};
-    counterPresented = 0;
-    counterSkippedBase = 0;
-    counterLatency = std::chrono::nanoseconds::zero();
-    counterLatencySamples = 0;
-    lastFrameCounter = {};
-    fakeFrameUsedStat = 0;
-    framesDroppedStat = 0;
-    emptyQueueStat = 0;
-    rebufferHoldStat = 0;
-    overflowDropStat = 0;
-    pacingSkipStat = 0;
-    scheduledHoldStat = 0;
-    pushesSincePop = 0;
-    maxPushBurstStat = 0;
-    localClockPacedFrameStat = 0;
-    playoutResyncStat = 0;
-    jitCatchStat = 0;
-    jitTimeoutStat = 0;
-    vsyncSlipStat = 0;
-    avgQueueWaitMs = 0.0;
-    hasQueueWaitSample = false;
-    lastPopTimestamp = {};
-    drawWindowStart = {};
-    drawWindowSumMs = 0.0;
-    drawWindowCount = 0;
-    drawWindowMaxMs = 0.0;
-    lastAvgDrawIntervalMs = 0.0;
-    lastMaxDrawIntervalMs = 0.0;
-    drawClockStarted = false;
-    lastLowLatencyPop = {};
-    averageDrawInterval = std::chrono::nanoseconds::zero();
-    arrivalClockStarted = false;
-    arrivalWindowFrames = 0;
-    arrivalRateSamples = 0;
-    estimatedSourceFps = 0.0;
-    adaptiveFrameInterval = std::chrono::nanoseconds::zero();
-    frameCredit = 0.0;
-    startupBuffering = !lowLatencyMode;
-    playoutResyncNeeded = !lowLatencyMode;
+    AVFrame* detachedBufferFrame = nullptr;
+    std::queue<AVFrame*> detachedQueue;
+    std::queue<AVFrame*> detachedFreeQueue;
+    bool shouldNotify = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        arrivals = {};
+        nextArrival = 0;
+        counterStart = {};
+        counterPresented = 0;
+        counterSkippedBase = 0;
+        counterLatency = std::chrono::nanoseconds::zero();
+        counterLatencySamples = 0;
+        lastFrameCounter = {};
+        fakeFrameUsedStat = 0;
+        framesDroppedStat = 0;
+        emptyQueueStat = 0;
+        rebufferHoldStat = 0;
+        overflowDropStat = 0;
+        pacingSkipStat = 0;
+        scheduledHoldStat = 0;
+        pushesSincePop = 0;
+        maxPushBurstStat = 0;
+        localClockPacedFrameStat = 0;
+        playoutResyncStat = 0;
+        jitCatchStat = 0;
+        jitTimeoutStat = 0;
+        vsyncSlipStat = 0;
+        avgQueueWaitMs = 0.0;
+        hasQueueWaitSample = false;
+        lastPopTimestamp = {};
+        drawWindowStart = {};
+        drawWindowSumMs = 0.0;
+        drawWindowCount = 0;
+        drawWindowMaxMs = 0.0;
+        lastAvgDrawIntervalMs = 0.0;
+        lastMaxDrawIntervalMs = 0.0;
+        drawClockStarted = false;
+        lastLowLatencyPop = {};
+        averageDrawInterval = std::chrono::nanoseconds::zero();
+        arrivalClockStarted = false;
+        arrivalWindowFrames = 0;
+        arrivalRateSamples = 0;
+        estimatedSourceFps = 0.0;
+        adaptiveFrameInterval = std::chrono::nanoseconds::zero();
+        frameCredit = 0.0;
+        startupBuffering = !lowLatencyMode;
+        playoutResyncNeeded = !lowLatencyMode;
 
-    if (bufferFrame) {
-        av_frame_free(&bufferFrame);
+        detachedBufferFrame = bufferFrame;
+        bufferFrame = nullptr;
+        std::swap(detachedQueue, queue);
+        std::swap(detachedFreeQueue, freeQueue);
+        queuePushTimes = {};
+        shouldNotify = m_waitingForFrame;
     }
 
-    freeFrameQueue(queue);
-    freeFrameQueue(freeQueue);
-    queue = {};
-    queuePushTimes = {};
-    freeQueue = {};
-    if (m_waitingForFrame) {
+    if (shouldNotify) {
         m_frameReadyCv.notify_all();
     }
+    if (detachedBufferFrame) {
+        av_frame_free(&detachedBufferFrame);
+    }
+    freeFrameQueue(detachedQueue);
+    freeFrameQueue(detachedFreeQueue);
 }

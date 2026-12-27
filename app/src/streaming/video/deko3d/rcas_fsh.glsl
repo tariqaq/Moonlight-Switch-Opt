@@ -55,19 +55,13 @@ vec3 applyIgnDeband(vec3 rgb, float strength)
     return rgb;
 }
 
-vec4 FsrRcasLoadF(ivec2 p, ivec2 maxCoord)
+void FsrRcasF(out vec3 pix, vec2 uv, uvec4 con)
 {
-    return texelFetch(inputTexture, clamp(p, ivec2(0), maxCoord), 0);
-}
-
-void FsrRcasF(out vec3 pix, ivec2 sp, uvec4 con)
-{
-    ivec2 maxCoord = textureSize(inputTexture, 0) - ivec2(1);
-    vec3 b = FsrRcasLoadF(sp + ivec2(0, -1), maxCoord).rgb;
-    vec3 d = FsrRcasLoadF(sp + ivec2(-1, 0), maxCoord).rgb;
-    vec3 e = FsrRcasLoadF(sp, maxCoord).rgb;
-    vec3 f = FsrRcasLoadF(sp + ivec2(1, 0), maxCoord).rgb;
-    vec3 h = FsrRcasLoadF(sp + ivec2(0, 1), maxCoord).rgb;
+    vec3 b = textureOffset(inputTexture, uv, ivec2(0, -1)).rgb;
+    vec3 d = textureOffset(inputTexture, uv, ivec2(-1, 0)).rgb;
+    vec3 e = texture(inputTexture, uv).rgb;
+    vec3 f = textureOffset(inputTexture, uv, ivec2(1, 0)).rgb;
+    vec3 h = textureOffset(inputTexture, uv, ivec2(0, 1)).rgb;
 
     const vec3 lumaW = vec3(0.5, 1.0, 0.5);
     float bL = dot(b, lumaW);
@@ -107,9 +101,8 @@ void FsrRcasF(out vec3 pix, ivec2 sp, uvec4 con)
 
 void main()
 {
-    ivec2 sp = ivec2(gl_FragCoord.xy) - ivec2(int(u.control.z), int(u.control.w));
     vec3 color;
-    FsrRcasF(color, sp, u.control);
+    FsrRcasF(color, vTextureCoord, u.control);
     if (u.deband_ctrl.x > 0.5) {
         color = applyIgnDeband(color, u.deband_ctrl.y);
     }

@@ -33,6 +33,7 @@ class DKVideoRenderer : public IVideoRenderer {
     void updateRenderState(int width, int height, AVFrame* frame);
     void updateFrameMapping(AVFrame* frame);
     void updateFrameLayouts();
+    void clearFrameMappings();
     void recordStaticCommands(AVFrame* frame);
 #ifdef SUPPORT_UPSCALING
     [[nodiscard]] bool ensureUpscalingTarget(int width, int height);
@@ -59,11 +60,13 @@ class DKVideoRenderer : public IVideoRenderer {
 #endif
 
     dk::UniqueCmdBuf cmdbuf;
+    dk::UniqueCmdBuf bindCmdbuf;
     dk::UniqueCmdBuf updateCmdbuf;
     CCmdMemRing<brls::FRAMEBUFFERS_COUNT> updateCmdMemRing;
 #ifdef SUPPORT_UPSCALING
-    dk::UniqueCmdBuf presentCmdbuf;
-    CCmdMemRing<brls::FRAMEBUFFERS_COUNT> presentCmdMemRing;
+    dk::UniqueCmdBuf rcasPresentCmdbuf;
+    DkCmdList rcasPresentCmdLists[brls::FRAMEBUFFERS_COUNT] = {};
+    uint32_t m_framebuffer_generation = 0;
 #endif
     DkCmdList cmdlist = 0;
 
@@ -95,6 +98,9 @@ class DKVideoRenderer : public IVideoRenderer {
         dk::Image chroma;
         dk::ImageDescriptor lumaDesc;
         dk::ImageDescriptor chromaDesc;
+        int lumaTexId = -1;
+        int chromaTexId = -1;
+        DkCmdList bindCmdList = 0;
     };
 
     std::vector<FrameMapping> frameMappings;
@@ -103,9 +109,10 @@ class DKVideoRenderer : public IVideoRenderer {
     const uint8_t* m_last_mapped_data0 = nullptr;
     const uint8_t* m_last_mapped_data1 = nullptr;
 
-    int lumaTextureId = -1;
-    int chromaTextureId = -1;
 #ifdef SUPPORT_UPSCALING
+    const uint8_t* m_last_easu_data0 = nullptr;
+    const uint8_t* m_last_easu_data1 = nullptr;
+    int64_t m_last_easu_pts = AV_NOPTS_VALUE;
     CMemPool::Handle upscalingTargetHandle;
     dk::ImageLayout upscalingTargetLayout;
     dk::Image upscalingTargetImage;

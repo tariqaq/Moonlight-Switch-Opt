@@ -18,6 +18,7 @@
 #include "two_finger_scroll_recognizer.hpp"
 #include <Limelight.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <nanovg.h>
 
@@ -27,6 +28,23 @@ namespace {
 
 constexpr s32 kMenuMainThreadPriority = 0x2C;
 constexpr s32 kStreamingMainThreadPriority = 0x2A;
+
+struct ComboControllerSnapshot {
+    std::array<ControllerState, GAMEPADS_MAX> states{};
+    int count = 0;
+};
+
+ComboControllerSnapshot g_comboControllers;
+
+void captureComboControllers() {
+    auto* input = Application::getPlatform()->getInputManager();
+    g_comboControllers.count =
+        std::min<int>(input->getControllersConnectedCount(), GAMEPADS_MAX);
+    for (int i = 0; i < g_comboControllers.count; i++) {
+        g_comboControllers.states[i] = {};
+        input->updateControllerState(&g_comboControllers.states[i], i);
+    }
+}
 
 void setMainThreadPriority(s32 priority) {
     svcSetThreadPriority(CUR_THREAD_HANDLE, priority);
@@ -346,11 +364,16 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
 
     if (!tempInputLock && session->is_active())
         handleInput();
-    handleDisconnectCombo();
-    if (terminated)
-        return;
-    handleOverlayCombo();
-    handleMouseInputCombo();
+    if (this->focused) {
+        captureComboControllers();
+        handleDisconnectCombo();
+        if (terminated)
+            return;
+        handleOverlayCombo();
+        handleMouseInputCombo();
+    } else {
+        disconnectComboHeld = false;
+    }
 
     session->draw(vg, (int)width, (int)height);
 
@@ -638,11 +661,8 @@ static bool comboHeld(const std::vector<ControllerButton>& buttons) {
     if (buttons.empty())
         return false;
 
-    auto* input = Application::getPlatform()->getInputManager();
-    int controllers = std::min<int>(input->getControllersConnectedCount(), GAMEPADS_MAX);
-    for (int i = 0; i < controllers; i++) {
-        ControllerState controller{};
-        input->updateControllerState(&controller, i);
+    for (int i = 0; i < g_comboControllers.count; i++) {
+        const ControllerState& controller = g_comboControllers.states[i];
 
         bool held = true;
         for (auto button : buttons)
@@ -659,27 +679,28 @@ void StreamingView::handleOverlayCombo() {
 
     const KeyComboOptions& options = Settings::instance().overlay_options();
 
-    static std::chrono::high_resolution_clock::time_point clock_counter;
+    static std::chrono::steady_clock::time_point clock_counter;
     static bool buttonState = false;
     static bool used = false;
-
-    auto duration = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::high_resolution_clock::now() - clock_counter);
 
     bool buttonsPressed = comboHeld(options.buttons);
     buttonsPressed &= !disconnectComboHeld;
 
     if (!buttonState && buttonsPressed) {
         buttonState = true;
-        clock_counter = std::chrono::high_resolution_clock::now();
+        clock_counter = std::chrono::steady_clock::now();
     } else if (buttonState && !buttonsPressed) {
         buttonState = false;
         used = false;
-    } else if (buttonState && duration.count() >= options.holdTime && !used) {
-        used = true;
+    } else if (buttonState && !used) {
+        auto duration = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - clock_counter);
+        if (duration.count() >= options.holdTime) {
+            used = true;
 
-        auto overlay = new IngameOverlay(this);
-        Application::pushActivity(new Activity(overlay));
+            auto overlay = new IngameOverlay(this);
+            Application::pushActivity(new Activity(overlay));
+        }
     }
 
     static bool oldSystemButtonOverlayPressed = false;
@@ -709,26 +730,27 @@ void StreamingView::handleMouseInputCombo() {
     if (options.buttons.empty())
         return;
 
-    static std::chrono::high_resolution_clock::time_point clock_counter;
+    static std::chrono::steady_clock::time_point clock_counter;
     static bool buttonState = false;
     static bool used = false;
-
-    auto duration = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::high_resolution_clock::now() - clock_counter);
 
     bool buttonsPressed = comboHeld(options.buttons);
 
     if (!buttonState && buttonsPressed) {
         buttonState = true;
-        clock_counter = std::chrono::high_resolution_clock::now();
+        clock_counter = std::chrono::steady_clock::now();
     } else if (buttonState && !buttonsPressed) {
         buttonState = false;
         used = false;
-    } else if (buttonState && duration.count() >= options.holdTime && !used) {
-        used = true;
+    } else if (buttonState && !used) {
+        auto duration = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - clock_counter);
+        if (duration.count() >= options.holdTime) {
+            used = true;
 
-        auto overlay = new StreamingInputOverlay(this);
-        Application::pushActivity(new Activity(overlay));
+            auto overlay = new StreamingInputOverlay(this);
+            Application::pushActivity(new Activity(overlay));
+        }
     }
 }
 
@@ -741,25 +763,26 @@ void StreamingView::handleDisconnectCombo() {
     if (options.buttons.empty())
         return;
 
-    static std::chrono::high_resolution_clock::time_point clock_counter;
+    static std::chrono::steady_clock::time_point clock_counter;
     static bool buttonState = false;
     static bool used = false;
-
-    auto duration = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::high_resolution_clock::now() - clock_counter);
 
     bool buttonsPressed = comboHeld(options.buttons);
     disconnectComboHeld = buttonsPressed;
 
     if (!buttonState && buttonsPressed) {
         buttonState = true;
-        clock_counter = std::chrono::high_resolution_clock::now();
+        clock_counter = std::chrono::steady_clock::now();
     } else if (buttonState && !buttonsPressed) {
         buttonState = false;
         used = false;
-    } else if (buttonState && duration.count() >= options.holdTime && !used) {
-        used = true;
-        terminate(false);
+    } else if (buttonState && !used) {
+        auto duration = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - clock_counter);
+        if (duration.count() >= options.holdTime) {
+            used = true;
+            terminate(false);
+        }
     }
 }
 

@@ -32,7 +32,12 @@ typedef struct _RTP_VIDEO_QUEUE_STATS {
 } RTP_VIDEO_QUEUE_STATS, *PRTP_VIDEO_QUEUE_STATS;
 
 typedef struct _RTP_VIDEO_QUEUE {
-    RTPV_QUEUE_LIST pendingFecBlockList;
+    PRTPV_QUEUE_ENTRY* pendingSlots;
+    uint64_t* pendingOccupied;
+    uint32_t pendingSlotCapacity;
+    uint32_t pendingWordCapacity;
+    uint32_t pendingCount;
+    PRTPV_QUEUE_ENTRY pendingFirstEntry;
     RTPV_QUEUE_LIST completedFecBlockList;
 
     uint64_t bufferFirstRecvTimeUs;

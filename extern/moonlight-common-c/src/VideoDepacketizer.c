@@ -453,15 +453,27 @@ static void skipToNextNalOrEnd(PBUFFER_DESC buffer) {
     }
 
     // Loop until we find an Annex B start sequence (3 or 4 byte)
-    while (!getAnnexBStartSequence(buffer, NULL)) {
-        if (buffer->length == 0) {
-            // Reached the end of the buffer
+    while (buffer->length > 3) {
+        if (getAnnexBStartSequence(buffer, NULL)) {
             return;
         }
 
-        buffer->offset++;
-        buffer->length--;
+        const char* searchStart = buffer->data + buffer->offset + 1;
+        unsigned int searchLen = buffer->length - 1;
+        const char* nextZero = (const char*)memchr(searchStart, 0, searchLen);
+        if (nextZero == NULL) {
+            buffer->offset += buffer->length;
+            buffer->length = 0;
+            return;
+        }
+
+        unsigned int advance = (unsigned int)(nextZero - (buffer->data + buffer->offset));
+        buffer->offset += advance;
+        buffer->length -= advance;
     }
+
+    buffer->offset += buffer->length;
+    buffer->length = 0;
 }
 
 // Advance the buffer descriptor to the start of the next NAL

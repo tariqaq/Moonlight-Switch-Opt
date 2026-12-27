@@ -38,6 +38,7 @@ class AudrenAudioRenderer : public IAudioRenderer {
     int m_sample_rate = 0;
     int m_frame_samples = 0;  // samples per channel in one Opus packet
     int m_buffer_size = 0;    // bytes in one wave buffer
+    int m_last_volume = -1;
     size_t m_dropped_packets = 0;
     std::vector<s16> m_fade;  // start of the first packet dropped since the last one played
     int m_fade_frames = 0;

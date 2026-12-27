@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <mutex>
 #include <queue>
+#include <vector>
 
 #ifndef AVFRAME_HOLDER_TEST_STUBS
 #include "Singleton.hpp"
@@ -90,6 +92,12 @@ public:
     [[nodiscard]] size_t getVsyncSlipStat() const;
     [[nodiscard]] AVFrameHolderStatsSnapshot getStatsSnapshot() const;
 
+    void setTrackArrivals(bool enabled) {
+        m_trackArrivals.store(enabled, std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool isTrackArrivalsEnabled() const {
+        return m_trackArrivals.load(std::memory_order_relaxed);
+    }
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival);
     [[nodiscard]] FrameCounter frameCounter() const;
 
@@ -97,11 +105,34 @@ public:
 
 private:
     friend class AVFrameHolder;
+    struct DetachedFrames {
+        std::array<AVFrame*, 16> inlineBuf{};
+        size_t inlineCount = 0;
+        std::vector<AVFrame*> overflow;
+
+        void push(AVFrame*& frame) {
+            if (!frame) {
+                return;
+            }
+            if (inlineCount < inlineBuf.size()) {
+                inlineBuf[inlineCount++] = frame;
+            } else {
+                overflow.push_back(frame);
+            }
+            frame = nullptr;
+        }
+
+        [[nodiscard]] bool empty() const {
+            return inlineCount == 0 && overflow.empty();
+        }
+    };
+
     AVFrame* acquireFrameLocked();
-    bool pushTransferredLocked(AVFrame* item);
+    bool pushTransferredLocked(AVFrame* item, bool& shouldNotify, DetachedFrames& detached);
+    void unrefAndReturnFrames(DetachedFrames& detached);
     void recordArrivalLocked(std::chrono::steady_clock::time_point now);
     void resetArrivalRateEstimatorLocked();
-    void trimToPlayoutWindowLocked();
+    void trimToPlayoutWindowLocked(DetachedFrames& detached);
     void updateFrameCounterLocked(std::chrono::steady_clock::time_point now);
     void updateDrawIntervalWindowLocked(std::chrono::steady_clock::time_point now);
     void recordQueueWaitLocked(std::chrono::steady_clock::time_point pushTime,
@@ -122,6 +153,7 @@ private:
     FrameCounter lastFrameCounter;
     size_t limit = 1;
     size_t configuredCapacityLimit = 0;
+    std::atomic<bool> m_trackArrivals{false};
     bool lowLatencyMode = true;
     bool vsyncEnabled = true;
     std::queue<AVFrame*> queue;
@@ -251,6 +283,12 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getVsyncSlipStat() const { return m_frame_queue.getVsyncSlipStat(); }
     [[nodiscard]] AVFrameHolderStatsSnapshot getStatsSnapshot() const { return m_frame_queue.getStatsSnapshot(); }
 
+    void setTrackArrivals(bool enabled) {
+        m_frame_queue.setTrackArrivals(enabled);
+    }
+    [[nodiscard]] bool isTrackArrivalsEnabled() const {
+        return m_frame_queue.isTrackArrivalsEnabled();
+    }
     void recordArrival(int64_t pts, std::chrono::steady_clock::time_point arrival) {
         m_frame_queue.recordArrival(pts, arrival);
     }

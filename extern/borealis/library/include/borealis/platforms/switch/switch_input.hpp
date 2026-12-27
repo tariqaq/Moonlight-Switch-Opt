@@ -135,6 +135,7 @@ class SwitchInputManager : public InputManager
     std::atomic<u32> halfAnyClaims                              = 0;
     std::array<std::atomic<bool>, 3> halfSystemConsumed         = { };
     std::array<std::atomic<int>, 3> systemButtonOwners          = { -1, -1, -1 };
+    UEvent system_button_stop_evt                               = { };
     std::jthread system_button_thread;
 
     std::atomic<ButtonOverrideMode> m_screenshotButtonMode = ButtonOverrideMode::NONE;

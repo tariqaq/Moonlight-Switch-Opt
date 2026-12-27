@@ -75,6 +75,7 @@ int AudrenAudioRenderer::init(int audio_configuration,
                           ? opus_config->samplesPerFrame
                           : AUDREN_SAMPLES_PER_FRAME_48KHZ;
     m_buffer_size = m_frame_samples * m_channel_count * sizeof(s16);
+    m_last_volume = -1;
     m_dropped_packets = 0;
     m_fade_frames = 0;
     m_fade.assign(static_cast<size_t>(FADE_FRAMES) * m_channel_count, 0);
@@ -231,18 +232,10 @@ int AudrenAudioRenderer::queued_ms() {
 }
 
 void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
-    if (!m_inited_driver || !m_decoder || !m_decoded_buffer) {
+    if (!m_inited_driver || !m_decoder || !m_decoded_buffer || !mempool_ptr) {
         brls::Logger::error("Audren: Invalid call of decode_and_play_sample");
         return;
     }
-
-    // Always decode, even packets we drop, so the Opus decoder state stays
-    // continuous. A NULL packet asks Opus for packet loss concealment.
-    const int decoded = opus_multistream_decode(
-        m_decoder, (const unsigned char*)data, data ? length : 0,
-        m_decoded_buffer, m_frame_samples, 0);
-    if (decoded <= 0)
-        return;
 
     // Avoid an extra audren IPC round-trip per 5 ms packet in steady state:
     // the previous audrvUpdate() already refreshed wavebuf states. Only
@@ -255,13 +248,32 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
         index = overQueued ? -1 : free_wavebuf_index();
     }
 
-    if (LiGetPendingAudioDuration() > MAX_PENDING_MS ||
-        overQueued ||
-        index < 0) {
+    const bool dropping = LiGetPendingAudioDuration() > MAX_PENDING_MS ||
+                          overQueued ||
+                          index < 0;
+
+    // Decode directly into the free wavebuf slot on the normal play path to
+    // avoid an intermediate PCM memcpy. On the drop path, decode into the
+    // scratch buffer so Opus decoder state stays continuous without touching
+    // any in-flight wavebuf.
+    s16* decodeTarget =
+        dropping ? m_decoded_buffer
+                 : (static_cast<s16*>(mempool_ptr) +
+                    static_cast<size_t>(index) * m_frame_samples * m_channel_count);
+
+    // Always decode, even packets we drop, so the Opus decoder state stays
+    // continuous. A NULL packet asks Opus for packet loss concealment.
+    const int decoded = opus_multistream_decode(
+        m_decoder, (const unsigned char*)data, data ? length : 0,
+        decodeTarget, m_frame_samples, 0);
+    if (decoded <= 0)
+        return;
+
+    if (dropping) {
         m_dropped_packets++;
         if (m_fade_frames == 0) {
             m_fade_frames = std::min(decoded, FADE_FRAMES);
-            memcpy(m_fade.data(), m_decoded_buffer,
+            memcpy(m_fade.data(), decodeTarget,
                    static_cast<size_t>(m_fade_frames) * m_channel_count * sizeof(s16));
         }
         return;
@@ -269,19 +281,28 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
 
     const bool recoveredFromDrop = m_fade_frames > 0;
     if (recoveredFromDrop) {
-        crossfadeAudio(m_fade.data(), m_decoded_buffer,
+        crossfadeAudio(m_fade.data(), decodeTarget,
                        std::min(decoded, m_fade_frames), m_channel_count);
         m_fade_frames = 0;
     }
 
-    applyVolume(m_decoded_buffer, static_cast<size_t>(decoded) * m_channel_count,
-                Settings::instance().get_volume());
+    const int volume = Settings::instance().get_volume();
+    if (volume <= 100) {
+        if (volume != m_last_volume) {
+            audrvVoiceSetVolume(&m_driver, 0, std::max(0, volume) / 100.0f);
+            m_last_volume = volume;
+        }
+    } else {
+        if (m_last_volume != 100) {
+            audrvVoiceSetVolume(&m_driver, 0, 1.0f);
+            m_last_volume = 100;
+        }
+        applyVolume(decodeTarget, static_cast<size_t>(decoded) * m_channel_count, volume);
+    }
 
     AudioDriverWaveBuf* wavebuf = &m_wavebufs[index];
     const size_t bytes = static_cast<size_t>(decoded) * m_channel_count * sizeof(s16);
-    void* dst = static_cast<char*>(mempool_ptr) + index * m_buffer_size;
-    memcpy(dst, m_decoded_buffer, bytes);
-    armDCacheFlush(dst, bytes);
+    armDCacheFlush(decodeTarget, bytes);
 
     wavebuf->end_sample_offset = wavebuf->start_sample_offset + decoded;
 

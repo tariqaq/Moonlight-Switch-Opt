@@ -36,6 +36,7 @@ class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
     AVCodecContext* m_decoder_context = nullptr;
 
     int m_stream_fps = 0;
+    int m_frame_duration_ms = 16;
     int m_video_format = 0;
     int m_video_width = 0;
     int m_video_height = 0;

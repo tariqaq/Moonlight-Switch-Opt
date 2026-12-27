@@ -21,9 +21,11 @@ namespace {
 using PostProcessClock = std::chrono::steady_clock;
 
 static constexpr unsigned StaticCmdSize = 0x10000;
+static constexpr unsigned BindCmdSize = 0x1000;
 static constexpr unsigned UpdateCmdSliceSize = 0x1000;
+static constexpr size_t MaxFrameMappings = 32;
 #ifdef SUPPORT_UPSCALING
-static constexpr unsigned PresentCmdSliceSize = 0x4000;
+static constexpr unsigned PresentCmdSize = 0x4000;
 #endif
 
 struct Vertex {
@@ -143,7 +145,7 @@ DKVideoRenderer::~DKVideoRenderer() {
         queue.waitIdle();
     }
 
-    frameMappings.clear();
+    clearFrameMappings();
 #ifdef SUPPORT_UPSCALING
     releaseUpscalingTarget();
     easuUniformBuffer.destroy();
@@ -220,12 +222,21 @@ void DKVideoRenderer::checkAndInitialize(int width, int height,
     cmdbuf.addMemory(cmdmem.getMemBlock(), cmdmem.getOffset(),
                      cmdmem.getSize());
 
+    // Per-FrameMapping texture bind command buffer (pre-recorded once per surface)
+    bindCmdbuf = dk::CmdBufMaker{dev}.create();
+    CMemPool::Handle bindCmdmem = pool_data->allocate(BindCmdSize);
+    bindCmdbuf.addMemory(bindCmdmem.getMemBlock(), bindCmdmem.getOffset(),
+                         bindCmdmem.getSize());
+
     // Dynamic descriptor update command buffer with a tiny ring
     updateCmdbuf = dk::CmdBufMaker{dev}.create();
     updateCmdMemRing.allocate(*pool_data, UpdateCmdSliceSize);
 #ifdef SUPPORT_UPSCALING
-    presentCmdbuf = dk::CmdBufMaker{dev}.create();
-    presentCmdMemRing.allocate(*pool_data, PresentCmdSliceSize);
+    rcasPresentCmdbuf = dk::CmdBufMaker{dev}.create();
+    CMemPool::Handle presentCmdmem = pool_data->allocate(PresentCmdSize);
+    rcasPresentCmdbuf.addMemory(presentCmdmem.getMemBlock(),
+                                presentCmdmem.getOffset(),
+                                presentCmdmem.getSize());
 #endif
 
     // Load shaders
@@ -273,30 +284,16 @@ void DKVideoRenderer::checkAndInitialize(int width, int height,
                                             DK_UNIFORM_BUF_ALIGNMENT);
 #endif
 
-    // Allocate image descriptor slots (only 3 total: luma, chroma, and optional
-    // 1 intermediate target for 2-pass EASU->RCAS upscale)
-    lumaTextureId = vctx->allocateImageIndex();
-    chromaTextureId = vctx->allocateImageIndex();
+    // Allocate optional intermediate target descriptor slot for 2-pass EASU->RCAS
+    // (luma/chroma descriptor slots are allocated per FrameMapping on first sight)
 #ifdef SUPPORT_UPSCALING
     upscalingTextureId = vctx->allocateImageIndex();
-#endif
-
-    if (lumaTextureId < 0 || chromaTextureId < 0
-#ifdef SUPPORT_UPSCALING
-        || upscalingTextureId < 0
-#endif
-    ) {
-        brls::Logger::error("{}: Failed to reserve image descriptor slots",
+    if (upscalingTextureId < 0) {
+        brls::Logger::error("{}: Failed to reserve upscaling image descriptor slot",
                             __PRETTY_FUNCTION__);
         releaseImageSlots();
         return;
     }
-
-    brls::Logger::debug("{}: Luma texture ID {}", __PRETTY_FUNCTION__,
-                        lumaTextureId);
-    brls::Logger::debug("{}: Chroma texture ID {}", __PRETTY_FUNCTION__,
-                        chromaTextureId);
-#ifdef SUPPORT_UPSCALING
     brls::Logger::debug("{}: Upscaling texture ID {}", __PRETTY_FUNCTION__,
                         upscalingTextureId);
 #endif
@@ -342,8 +339,7 @@ bool DKVideoRenderer::ensureUpscalingTarget(int width, int height) {
         .setType(DkImageType_2D)
         .setFormat(DkImageFormat_RGBA8_Unorm)
         .setDimensions(width, height, 1)
-        .setFlags(DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore |
-                  DkImageFlags_Usage2DEngine)
+        .setFlags(DkImageFlags_UsageRender)
         .initialize(upscalingTargetLayout);
 
     upscalingTargetHandle = pool_images->allocate(
@@ -386,74 +382,27 @@ void DKVideoRenderer::releaseUpscalingTarget() {
     upscalingTargetDesc = dk::ImageDescriptor{};
     m_upscaling_target_width = 0;
     m_upscaling_target_height = 0;
+    m_last_easu_data0 = nullptr;
+    m_last_easu_data1 = nullptr;
+    m_last_easu_pts = AV_NOPTS_VALUE;
 }
 
 bool DKVideoRenderer::submitRcasPresentPass() {
     if (m_active_plan.mode != dk_clarity::PipelineMode::TwoPassEasuRcas ||
-        upscalingTextureId < 0 || !upscalingTargetHandle ||
+        !vctx || upscalingTextureId < 0 || !upscalingTargetHandle ||
         !rcasFragmentShader || !rcasUniformBuffer) {
         return false;
     }
 
-    dk::Image* framebuffer = vctx->getFramebuffer();
-    dk::Image* depthBuffer = vctx->getDepthBuffer();
-    if (!framebuffer || !depthBuffer) {
+    const int slot = vctx->getImageSlot();
+    if (slot < 0 || slot >= static_cast<int>(brls::FRAMEBUFFERS_COUNT) ||
+        rcasPresentCmdLists[slot] == 0) {
         return false;
     }
 
     const auto stageStart = PostProcessClock::now();
 
-    presentCmdMemRing.begin(presentCmdbuf);
-
-    dk::ImageView colorTarget{*framebuffer};
-    dk::ImageView depthTarget{*depthBuffer};
-    dk::RasterizerState rasterizerState;
-    dk::DepthStencilState depthStencilState;
-    dk::ColorState colorState;
-    dk::ColorWriteState colorWriteState;
-
-    presentCmdbuf.bindRenderTargets(&colorTarget, &depthTarget);
-
-    // Only clear letterbox/pillarbox margins when aspect ratio differs from screen.
-    recordMarginClears(presentCmdbuf, m_active_plan.clearPlan);
-
-    const auto& vr = m_active_plan.clearPlan.videoRect;
-    presentCmdbuf.setViewports(
-        0, {{{static_cast<float>(vr.x), static_cast<float>(vr.y),
-              static_cast<float>(vr.width), static_cast<float>(vr.height),
-              0.0f, 1.0f}}});
-    presentCmdbuf.setScissors(
-        0, {{{static_cast<uint32_t>(vr.x), static_cast<uint32_t>(vr.y),
-              static_cast<uint32_t>(vr.width),
-              static_cast<uint32_t>(vr.height)}}});
-
-    presentCmdbuf.bindRasterizerState(rasterizerState);
-    presentCmdbuf.bindDepthStencilState(
-        depthStencilState.setDepthTestEnable(false)
-            .setDepthWriteEnable(false)
-            .setStencilTestEnable(false));
-    presentCmdbuf.bindColorState(colorState);
-    presentCmdbuf.bindColorWriteState(colorWriteState);
-    presentCmdbuf.bindVtxBuffer(0, vertexBuffer.getGpuAddr(),
-                                vertexBuffer.getSize());
-    presentCmdbuf.bindVtxAttribState(VertexAttribState);
-    presentCmdbuf.bindVtxBufferState(VertexBufferState);
-
-    presentCmdbuf.bindShaders(DkStageFlag_GraphicsMask,
-                              {vertexShader, rcasFragmentShader});
-    presentCmdbuf.bindTextures(DkStage_Fragment, 0,
-                               dkMakeTextureHandle(upscalingTextureId, 0));
-    presentCmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
-                                    rcasUniformBuffer.getGpuAddr(),
-                                    rcasUniformBuffer.getSize());
-    presentCmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(), 1, 0, 0);
-
-    if (m_active_plan.clearPlan.marginCount > 0) {
-        restoreFullscreenViewportScissor(presentCmdbuf, m_screen_width,
-                                         m_screen_height);
-    }
-
-    queue.submitCommands(presentCmdMemRing.end(presentCmdbuf));
+    queue.submitCommands(rcasPresentCmdLists[slot]);
 
     const uint64_t elapsedUs =
         toMicroseconds(PostProcessClock::now() - stageStart);
@@ -506,6 +455,14 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
     dk::ColorWriteState colorWriteState;
 
     cmdbuf.clear();
+#ifdef SUPPORT_UPSCALING
+    if (rcasPresentCmdbuf) {
+        rcasPresentCmdbuf.clear();
+    }
+    for (unsigned i = 0; i < brls::FRAMEBUFFERS_COUNT; ++i) {
+        rcasPresentCmdLists[i] = 0;
+    }
+#endif
 
     auto bindFullscreenState = [&](const CShader& fragmentShaderRef) {
         cmdbuf.bindShaders(DkStageFlag_GraphicsMask,
@@ -553,10 +510,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
                                  static_cast<uint32_t>(vr.height)}}});
 
         bindFullscreenState(upscalingFragmentShader);
-        cmdbuf.bindTextures(DkStage_Fragment, 0,
-                            dkMakeTextureHandle(lumaTextureId, 0));
-        cmdbuf.bindTextures(DkStage_Fragment, 1,
-                            dkMakeTextureHandle(chromaTextureId, 0));
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  easuUniformBuffer.getGpuAddr(),
                                  easuUniformBuffer.getSize());
@@ -565,6 +518,69 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
         // RCAS samples a cross-tile 5-tap neighborhood, so wait for all fragments
         // and invalidate image caches before Pass 2 reads upscalingTargetImage.
         cmdbuf.barrier(DkBarrier_Fragments, DkInvalidateFlags_Image);
+
+        // Pre-record Pass 2 (RCAS + IGN -> swapchain) once per swapchain slot,
+        // re-attaching depthBuffer so subsequent NanoVG stencil fills work.
+        if (rcasPresentCmdbuf && vctx) {
+            dk::Image* depthBuffer = vctx->getDepthBuffer();
+            for (unsigned slot = 0; slot < brls::FRAMEBUFFERS_COUNT; ++slot) {
+                dk::Image* fb = vctx->getFramebuffer(static_cast<int>(slot));
+                if (!fb) {
+                    continue;
+                }
+
+                dk::ImageView colorTarget{*fb};
+                if (depthBuffer) {
+                    dk::ImageView depthTarget{*depthBuffer};
+                    rcasPresentCmdbuf.bindRenderTargets(&colorTarget, &depthTarget);
+                } else {
+                    rcasPresentCmdbuf.bindRenderTargets(&colorTarget);
+                }
+
+                recordMarginClears(rcasPresentCmdbuf, plan.clearPlan);
+
+                rcasPresentCmdbuf.setViewports(
+                    0, {{{static_cast<float>(vr.x), static_cast<float>(vr.y),
+                          static_cast<float>(vr.width),
+                          static_cast<float>(vr.height), 0.0f, 1.0f}}});
+                rcasPresentCmdbuf.setScissors(
+                    0, {{{static_cast<uint32_t>(vr.x),
+                          static_cast<uint32_t>(vr.y),
+                          static_cast<uint32_t>(vr.width),
+                          static_cast<uint32_t>(vr.height)}}});
+
+                rcasPresentCmdbuf.bindRasterizerState(rasterizerState);
+                rcasPresentCmdbuf.bindDepthStencilState(
+                    depthStencilState.setDepthTestEnable(false)
+                        .setDepthWriteEnable(false)
+                        .setStencilTestEnable(false));
+                rcasPresentCmdbuf.bindColorState(colorState);
+                rcasPresentCmdbuf.bindColorWriteState(colorWriteState);
+                rcasPresentCmdbuf.bindVtxBuffer(0, vertexBuffer.getGpuAddr(),
+                                                vertexBuffer.getSize());
+                rcasPresentCmdbuf.bindVtxAttribState(VertexAttribState);
+                rcasPresentCmdbuf.bindVtxBufferState(VertexBufferState);
+
+                rcasPresentCmdbuf.bindShaders(
+                    DkStageFlag_GraphicsMask,
+                    {vertexShader, rcasFragmentShader});
+                rcasPresentCmdbuf.bindTextures(
+                    DkStage_Fragment, 0,
+                    dkMakeTextureHandle(upscalingTextureId, 0));
+                rcasPresentCmdbuf.bindUniformBuffer(
+                    DkStage_Fragment, 0, rcasUniformBuffer.getGpuAddr(),
+                    rcasUniformBuffer.getSize());
+                rcasPresentCmdbuf.draw(DkPrimitive_Quads, QuadVertexData.size(),
+                                       1, 0, 0);
+
+                if (plan.clearPlan.marginCount > 0) {
+                    restoreFullscreenViewportScissor(
+                        rcasPresentCmdbuf, m_screen_width, m_screen_height);
+                }
+
+                rcasPresentCmdLists[slot] = rcasPresentCmdbuf.finishList();
+            }
+        }
     } else if (plan.mode == dk_clarity::PipelineMode::SinglePassEasu) {
         const dk_clarity::EasuNv12Constants easuConstants =
             dk_clarity::buildEasuNv12Constants(cfg, plan);
@@ -587,10 +603,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
                   static_cast<uint32_t>(vr.height)}}});
 
         bindFullscreenState(upscalingFragmentShader);
-        cmdbuf.bindTextures(DkStage_Fragment, 0,
-                            dkMakeTextureHandle(lumaTextureId, 0));
-        cmdbuf.bindTextures(DkStage_Fragment, 1,
-                            dkMakeTextureHandle(chromaTextureId, 0));
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  easuUniformBuffer.getGpuAddr(),
                                  easuUniformBuffer.getSize());
@@ -632,10 +644,6 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
             clarityUniforms.deband_ctrl[0] < 0.5f;
         bindFullscreenState(usePassthrough ? passthroughFragmentShader
                                            : clarityFragmentShader);
-        cmdbuf.bindTextures(DkStage_Fragment, 0,
-                            dkMakeTextureHandle(lumaTextureId, 0));
-        cmdbuf.bindTextures(DkStage_Fragment, 1,
-                            dkMakeTextureHandle(chromaTextureId, 0));
         cmdbuf.bindUniformBuffer(DkStage_Fragment, 0,
                                  clarityUniformBuffer.getGpuAddr(),
                                  clarityUniformBuffer.getSize());
@@ -650,14 +658,28 @@ void DKVideoRenderer::recordStaticCommands(AVFrame* frame) {
     cmdlist = cmdbuf.finishList();
     m_active_config = cfg;
     m_active_plan = plan;
+#ifdef SUPPORT_UPSCALING
+    m_framebuffer_generation = vctx ? vctx->getFramebufferGeneration() : 0;
+    m_last_easu_data0 = nullptr;
+    m_last_easu_data1 = nullptr;
+    m_last_easu_pts = AV_NOPTS_VALUE;
+#endif
 }
 
 void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
     const dk_clarity::RenderConfig requested =
         buildRenderConfig(width, height, frame);
+#ifdef SUPPORT_UPSCALING
+    const uint32_t fbGen = vctx ? vctx->getFramebufferGeneration() : 0;
+    if (configsEqual(requested, m_active_config) &&
+        fbGen == m_framebuffer_generation) {
+        return;
+    }
+#else
     if (configsEqual(requested, m_active_config)) {
         return;
     }
+#endif
 
     const bool frameSizeChanged =
         m_frame_width != frame->width || m_frame_height != frame->height;
@@ -667,11 +689,7 @@ void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
     if (frameSizeChanged) {
         m_frame_width = frame->width;
         m_frame_height = frame->height;
-        frameMappings.clear();
-        currentMappingIndex = -1;
-        m_last_mapped_frame = nullptr;
-        m_last_mapped_data0 = nullptr;
-        m_last_mapped_data1 = nullptr;
+        clearFrameMappings();
         updateFrameLayouts();
     }
 
@@ -680,8 +698,36 @@ void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
     recordStaticCommands(frame);
 }
 
+void DKVideoRenderer::clearFrameMappings() {
+    if (vctx != nullptr) {
+        for (auto& mapping : frameMappings) {
+            if (mapping.lumaTexId >= 0) {
+                vctx->freeImageIndex(mapping.lumaTexId);
+                mapping.lumaTexId = -1;
+            }
+            if (mapping.chromaTexId >= 0) {
+                vctx->freeImageIndex(mapping.chromaTexId);
+                mapping.chromaTexId = -1;
+            }
+        }
+    }
+    frameMappings.clear();
+    if (bindCmdbuf) {
+        bindCmdbuf.clear();
+    }
+    currentMappingIndex = -1;
+    m_last_mapped_frame = nullptr;
+    m_last_mapped_data0 = nullptr;
+    m_last_mapped_data1 = nullptr;
+#ifdef SUPPORT_UPSCALING
+    m_last_easu_data0 = nullptr;
+    m_last_easu_data1 = nullptr;
+    m_last_easu_pts = AV_NOPTS_VALUE;
+#endif
+}
+
 void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
-    if (!frame || lumaTextureId < 0 || chromaTextureId < 0)
+    if (!frame || !vctx)
         return;
 
     if (currentMappingIndex >= 0 && frame == m_last_mapped_frame &&
@@ -701,19 +747,19 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
         static_cast<uint32_t>(frame->data[1] - frame->data[0]);
 
     int mappingIndex = -1;
-        if (currentMappingIndex >= 0 &&
-            currentMappingIndex < static_cast<int>(frameMappings.size())) {
-            const auto& currentMapping = frameMappings[currentMappingIndex];
-            if (currentMapping.handle == handle &&
-                currentMapping.cpuAddr == cpuAddr &&
-                currentMapping.size == size &&
-                currentMapping.chromaOffset == chromaOffset) {
-                m_last_mapped_frame = frame;
-                m_last_mapped_data0 = frame->data[0];
-                m_last_mapped_data1 = frame->data[1];
-                return;
-            }
+    if (currentMappingIndex >= 0 &&
+        currentMappingIndex < static_cast<int>(frameMappings.size())) {
+        const auto& currentMapping = frameMappings[currentMappingIndex];
+        if (currentMapping.handle == handle &&
+            currentMapping.cpuAddr == cpuAddr &&
+            currentMapping.size == size &&
+            currentMapping.chromaOffset == chromaOffset) {
+            m_last_mapped_frame = frame;
+            m_last_mapped_data0 = frame->data[0];
+            m_last_mapped_data1 = frame->data[1];
+            return;
         }
+    }
 
     for (size_t i = 0; i < frameMappings.size(); ++i) {
         const auto& mapping = frameMappings[i];
@@ -725,11 +771,33 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
     }
 
     if (mappingIndex < 0) {
+        if (frameMappings.size() >= MaxFrameMappings) {
+            queue.waitIdle();
+            clearFrameMappings();
+        }
+
+        const int lumaTexId = vctx->allocateImageIndex();
+        const int chromaTexId = vctx->allocateImageIndex();
+        if (lumaTexId < 0 || chromaTexId < 0) {
+            if (lumaTexId >= 0) {
+                vctx->freeImageIndex(lumaTexId);
+            }
+            if (chromaTexId >= 0) {
+                vctx->freeImageIndex(chromaTexId);
+            }
+            brls::Logger::error(
+                "{}: Failed to allocate per-mapping image descriptor slots",
+                __PRETTY_FUNCTION__);
+            return;
+        }
+
         FrameMapping mapping;
         mapping.handle = handle;
         mapping.cpuAddr = cpuAddr;
         mapping.size = size;
         mapping.chromaOffset = chromaOffset;
+        mapping.lumaTexId = lumaTexId;
+        mapping.chromaTexId = chromaTexId;
 
         mapping.memblock = dk::MemBlockMaker{dev, size}
                                .setFlags(DkMemBlockFlags_CpuUncached |
@@ -745,33 +813,49 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
         mapping.lumaDesc.initialize(mapping.luma);
         mapping.chromaDesc.initialize(mapping.chroma);
 
+        updateCmdMemRing.begin(updateCmdbuf);
+        const bool updatedLuma = vctx->updateImageDescriptor(
+            updateCmdbuf, mapping.lumaTexId, mapping.lumaDesc);
+        const bool updatedChroma = vctx->updateImageDescriptor(
+            updateCmdbuf, mapping.chromaTexId, mapping.chromaDesc);
+        if (updatedLuma && updatedChroma) {
+            vctx->invalidateImageDescriptors(updateCmdbuf);
+        }
+        queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
+
+        if (!updatedLuma || !updatedChroma) {
+            vctx->freeImageIndex(mapping.lumaTexId);
+            vctx->freeImageIndex(mapping.chromaTexId);
+            brls::Logger::error("{}: Failed to upload video descriptors",
+                                __PRETTY_FUNCTION__);
+            return;
+        }
+
+        bindCmdbuf.bindTextures(DkStage_Fragment, 0,
+                                dkMakeTextureHandle(mapping.lumaTexId, 0));
+        bindCmdbuf.bindTextures(DkStage_Fragment, 1,
+                                dkMakeTextureHandle(mapping.chromaTexId, 0));
+        mapping.bindCmdList = bindCmdbuf.finishList();
+        if (mapping.bindCmdList == 0) {
+            vctx->freeImageIndex(mapping.lumaTexId);
+            vctx->freeImageIndex(mapping.chromaTexId);
+            brls::Logger::error("{}: Failed to record bind command list",
+                                __PRETTY_FUNCTION__);
+            return;
+        }
+
         frameMappings.emplace_back(std::move(mapping));
         mappingIndex = static_cast<int>(frameMappings.size()) - 1;
 
-        brls::Logger::debug("{}: Added mapping for handle {}",
-                            __PRETTY_FUNCTION__, handle);
+        brls::Logger::debug("{}: Added mapping for handle {} (luma={}, chroma={})",
+                            __PRETTY_FUNCTION__, handle, lumaTexId,
+                            chromaTexId);
     }
 
-    updateCmdMemRing.begin(updateCmdbuf);
-
-    auto& active = frameMappings[mappingIndex];
-    const bool updatedLuma = vctx->updateImageDescriptor(
-        updateCmdbuf, lumaTextureId, active.lumaDesc);
-    const bool updatedChroma = vctx->updateImageDescriptor(
-        updateCmdbuf, chromaTextureId, active.chromaDesc);
-
-    if (!updatedLuma || !updatedChroma) {
-        brls::Logger::error("{}: Failed to update video descriptors",
-                            __PRETTY_FUNCTION__);
-    } else {
-        vctx->invalidateImageDescriptors(updateCmdbuf);
-        currentMappingIndex = mappingIndex;
-        m_last_mapped_frame = frame;
-        m_last_mapped_data0 = frame->data[0];
-        m_last_mapped_data1 = frame->data[1];
-    }
-
-    queue.submitCommands(updateCmdMemRing.end(updateCmdbuf));
+    currentMappingIndex = mappingIndex;
+    m_last_mapped_frame = frame;
+    m_last_mapped_data0 = frame->data[0];
+    m_last_mapped_data1 = frame->data[1];
 }
 
 void DKVideoRenderer::invalidateHardwareResources() {
@@ -788,26 +872,12 @@ void DKVideoRenderer::invalidateHardwareResources() {
         vctx->setSkipNextClear(false);
     }
     queue.waitIdle();
-    frameMappings.clear();
-    currentMappingIndex = -1;
-    m_last_mapped_frame = nullptr;
-    m_last_mapped_data0 = nullptr;
-    m_last_mapped_data1 = nullptr;
+    clearFrameMappings();
 }
 
 void DKVideoRenderer::releaseImageSlots() {
     if (!vctx) {
         return;
-    }
-
-    if (lumaTextureId >= 0) {
-        vctx->freeImageIndex(lumaTextureId);
-        lumaTextureId = -1;
-    }
-
-    if (chromaTextureId >= 0) {
-        vctx->freeImageIndex(chromaTextureId);
-        chromaTextureId = -1;
     }
 
 #ifdef SUPPORT_UPSCALING
@@ -838,19 +908,38 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
     updateRenderState(width, height, frame);
     updateFrameMapping(frame);
 
-    if (cmdlist != 0) {
+    if (cmdlist != 0 && currentMappingIndex >= 0 &&
+        currentMappingIndex < static_cast<int>(frameMappings.size()) &&
+        frameMappings[currentMappingIndex].bindCmdList != 0) {
+        const DkCmdList activeBindCmdList =
+            frameMappings[currentMappingIndex].bindCmdList;
 #ifdef SUPPORT_UPSCALING
         if (m_active_plan.mode == dk_clarity::PipelineMode::TwoPassEasuRcas) {
             const auto postProcessStart = PostProcessClock::now();
-            const auto upscalingStageStart = PostProcessClock::now();
+            const bool easuUpToDate =
+                frame && m_last_easu_data0 != nullptr &&
+                frame->data[0] == m_last_easu_data0 &&
+                frame->data[1] == m_last_easu_data1 &&
+                frame->pts != AV_NOPTS_VALUE &&
+                frame->pts == m_last_easu_pts;
 
-            // Pass 1 (NV12 -> EASU -> upscalingTargetImage) with fragment
-            // barrier at end of cmdlist.
-            queue.submitCommands(cmdlist);
+            if (!easuUpToDate) {
+                const auto upscalingStageStart = PostProcessClock::now();
 
-            m_video_render_stats_progress.total_upscaling_time +=
-                toMicroseconds(PostProcessClock::now() - upscalingStageStart);
-            m_video_render_stats_progress.upscaled_frames++;
+                // Pass 1 (NV12 -> EASU -> upscalingTargetImage) with fragment
+                // barrier at end of cmdlist.
+                queue.submitCommands(activeBindCmdList);
+                queue.submitCommands(cmdlist);
+
+                m_last_easu_data0 = frame ? frame->data[0] : nullptr;
+                m_last_easu_data1 = frame ? frame->data[1] : nullptr;
+                m_last_easu_pts = frame ? frame->pts : AV_NOPTS_VALUE;
+
+                m_video_render_stats_progress.total_upscaling_time +=
+                    toMicroseconds(PostProcessClock::now() -
+                                   upscalingStageStart);
+                m_video_render_stats_progress.upscaled_frames++;
+            }
 
             // Pass 2 (upscalingTargetImage -> RCAS + IGN -> swapchain)
             // SwitchVideoContext::endFrame() flushes the queue on presentImage().
@@ -868,6 +957,7 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
             const auto singlePassStart =
                 m_active_plan.useEasu ? PostProcessClock::now()
                                       : PostProcessClock::time_point{};
+            queue.submitCommands(activeBindCmdList);
             queue.submitCommands(cmdlist);
             if (m_active_plan.clearPlan.skipFullClear) {
                 vctx->setSkipNextClear(true);
@@ -880,6 +970,7 @@ void DKVideoRenderer::draw(NVGcontext* vg, int width, int height,
             }
         }
 #else
+        queue.submitCommands(activeBindCmdList);
         queue.submitCommands(cmdlist);
         if (m_active_plan.clearPlan.skipFullClear) {
             vctx->setSkipNextClear(true);

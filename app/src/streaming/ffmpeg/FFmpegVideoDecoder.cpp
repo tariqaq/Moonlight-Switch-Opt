@@ -16,7 +16,7 @@ extern "C" {
 namespace {
 constexpr size_t kPacketPoolAlignment = 64;
 constexpr size_t kInitialPacketPoolSize = 256 * 1024 + AV_INPUT_BUFFER_PADDING_SIZE;
-constexpr size_t kMaxPacketPoolSize = 4 * 1024 * 1024;
+constexpr size_t kMaxPacketPoolSize = 1024 * 1024;
 
 #if defined(__aarch64__)
 static inline void fastCopyChunkAArch64(void* dst, const void* src, size_t len) {
@@ -132,6 +132,8 @@ int FFmpegVideoDecoder::setup(int video_format, int width, int height,
     (void)dr_flags;
 
     m_stream_fps = redraw_rate;
+    const int effective_fps = m_stream_fps > 0 ? m_stream_fps : 60;
+    m_frame_duration_ms = std::max(1, 1000 / effective_fps);
 
     const char* format = "UNKNOWN";
     switch (video_format) {
@@ -313,9 +315,10 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
         if (requiredSize <= m_packet_pool_size && m_packet_pool != nullptr) {
             buf = av_buffer_pool_get(m_packet_pool);
         } else if (requiredSize <= kMaxPacketPoolSize) {
-            const size_t newPoolSize =
+            const size_t grownSize =
                 ((requiredSize * 3 / 2) + kPacketPoolAlignment - 1) &
                 ~(kPacketPoolAlignment - 1);
+            const size_t newPoolSize = std::min(kMaxPacketPoolSize, grownSize);
             AVBufferPool* grownPool = av_buffer_pool_init(newPoolSize, nullptr);
             if (grownPool == nullptr) {
                 brls::Logger::error("FFmpeg: Could not grow packet pool to {} bytes",
@@ -392,11 +395,10 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
             // Also count the frame-to-frame delay if the decoder is delaying
             // frames until a subsequent frame is submitted.
             int pending_frames = m_frames_in - m_frames_out;
-            if (pending_frames < 0) {
-                pending_frames = 0;
+            if (pending_frames > 0) {
+                m_video_decode_stats_progress.current_decoder_delay_time +=
+                    pending_frames * m_frame_duration_ms;
             }
-            m_video_decode_stats_progress.current_decoder_delay_time +=
-                pending_frames * (1000 / m_stream_fps);
             m_video_decode_stats_progress.current_decoded_frames += decoded_frames;
 
             // Publish the stats on a wall-clock window.

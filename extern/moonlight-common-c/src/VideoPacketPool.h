@@ -278,6 +278,8 @@ typedef struct _VIDEO_SLAB_POOL {
     size_t slotSize;
     size_t slotStride;
     size_t slabBytes;
+    uint64_t strideRecip;
+    uint32_t strideShift;
 
     VPP_ALIGNAS(VIDEO_CACHE_LINE_SIZE) VPP_ATOMIC(uint64_t) freeHead;
     VPP_ALIGNAS(VIDEO_CACHE_LINE_SIZE) VPP_ATOMIC(uint32_t) inUseCount;
@@ -296,6 +298,8 @@ static inline bool videoSlabPoolInit(VIDEO_SLAB_POOL* pool, uint32_t slotCount, 
     pool->slotSize = 0u;
     pool->slotStride = 0u;
     pool->slabBytes = 0u;
+    pool->strideRecip = 0u;
+    pool->strideShift = 0u;
     VPP_INIT_U64(&pool->freeHead, (uint64_t)VIDEO_SLAB_INVALID_INDEX);
     VPP_INIT_U32(&pool->inUseCount, 0u);
     VPP_INIT_U32(&pool->fallbackCount, 0u);
@@ -321,6 +325,26 @@ static inline bool videoSlabPoolInit(VIDEO_SLAB_POOL* pool, uint32_t slotCount, 
     pool->slotSize = slotSize;
     pool->slotStride = stride;
     pool->slabBytes = slabBytes;
+    if ((stride & (stride - 1u)) == 0u) {
+        uint32_t shift = 0u;
+        size_t s = stride;
+        while (s > 1u) {
+            s >>= 1;
+            shift++;
+        }
+        pool->strideRecip = 0u;
+        pool->strideShift = shift;
+    }
+    else {
+#if defined(__SIZEOF_INT128__)
+        uint64_t stride64 = (uint64_t)(stride >> 6);
+        pool->strideRecip = (uint64_t)((((unsigned __int128)1u << 64) + stride64 - 1u) / stride64);
+        pool->strideShift = 6u;
+#else
+        pool->strideRecip = 0u;
+        pool->strideShift = 0u;
+#endif
+    }
 
     for (uint32_t i = 0u; i + 1u < slotCount; i++) {
         VPP_INIT_U32(&nextFree[i], i + 1u);
@@ -346,9 +370,26 @@ static inline void videoSlabPoolDestroy(VIDEO_SLAB_POOL* pool) {
     pool->slotSize = 0u;
     pool->slotStride = 0u;
     pool->slabBytes = 0u;
+    pool->strideRecip = 0u;
+    pool->strideShift = 0u;
     VPP_STORE(&pool->freeHead, (uint64_t)VIDEO_SLAB_INVALID_INDEX, VPP_MO_RELAXED);
     VPP_STORE(&pool->inUseCount, 0u, VPP_MO_RELAXED);
     VPP_STORE(&pool->fallbackCount, 0u, VPP_MO_RELAXED);
+}
+
+static inline uint32_t videoSlabPoolOffsetToIndex(const VIDEO_SLAB_POOL* pool, uintptr_t offset) {
+    if (pool->strideRecip == 0u) {
+        if (pool->strideShift != 0u) {
+            return (uint32_t)(offset >> pool->strideShift);
+        }
+        return (uint32_t)(offset / pool->slotStride);
+    }
+#if defined(__SIZEOF_INT128__)
+    uint64_t offset64 = (uint64_t)(offset >> pool->strideShift);
+    return (uint32_t)(((unsigned __int128)offset64 * pool->strideRecip) >> 64);
+#else
+    return (uint32_t)(offset / pool->slotStride);
+#endif
 }
 
 static inline bool videoSlabPoolOwns(const VIDEO_SLAB_POOL* pool, const void* ptr) {
@@ -362,7 +403,13 @@ static inline bool videoSlabPoolOwns(const VIDEO_SLAB_POOL* pool, const void* pt
         return false;
     }
 
-    return ((p - base) % pool->slotStride) == 0u;
+    uintptr_t offset = p - base;
+    if ((offset & (VIDEO_CACHE_LINE_SIZE - 1u)) != 0u) {
+        return false;
+    }
+
+    uint32_t idx = videoSlabPoolOffsetToIndex(pool, offset);
+    return (size_t)idx * pool->slotStride == offset;
 }
 
 // Allocates a slot from the lock-free pool, or falls back to malloc() if
@@ -412,18 +459,20 @@ static inline void videoSlabPoolFree(VIDEO_SLAB_POOL* pool, void* ptr) {
         uintptr_t base = (uintptr_t)pool->slab;
         if (p >= base && p < base + pool->slabBytes) {
             uintptr_t offset = p - base;
-            uint32_t idx = (uint32_t)(offset / pool->slotStride);
-            if ((size_t)idx * pool->slotStride == offset) {
-                uint64_t oldHead = VPP_LOAD(&pool->freeHead, VPP_MO_RELAXED);
-                for (;;) {
-                    uint32_t oldIdx = (uint32_t)(oldHead & 0xFFFFFFFFu);
-                    VPP_STORE(&pool->nextFree[idx], oldIdx, VPP_MO_RELAXED);
-                    uint32_t nextTag = (uint32_t)(oldHead >> 32) + 1u;
-                    uint64_t newHead = ((uint64_t)nextTag << 32) | (uint64_t)idx;
+            if (VPP_LIKELY((offset & (VIDEO_CACHE_LINE_SIZE - 1u)) == 0u)) {
+                uint32_t idx = videoSlabPoolOffsetToIndex(pool, offset);
+                if (VPP_LIKELY((size_t)idx * pool->slotStride == offset)) {
+                    uint64_t oldHead = VPP_LOAD(&pool->freeHead, VPP_MO_RELAXED);
+                    for (;;) {
+                        uint32_t oldIdx = (uint32_t)(oldHead & 0xFFFFFFFFu);
+                        VPP_STORE(&pool->nextFree[idx], oldIdx, VPP_MO_RELAXED);
+                        uint32_t nextTag = (uint32_t)(oldHead >> 32) + 1u;
+                        uint64_t newHead = ((uint64_t)nextTag << 32) | (uint64_t)idx;
 
-                    if (VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_RELEASE, VPP_MO_RELAXED)) {
-                        VPP_FETCH_SUB(&pool->inUseCount, 1u, VPP_MO_RELAXED);
-                        return;
+                        if (VPP_CAS_WEAK(&pool->freeHead, &oldHead, newHead, VPP_MO_RELEASE, VPP_MO_RELAXED)) {
+                            VPP_FETCH_SUB(&pool->inUseCount, 1u, VPP_MO_RELAXED);
+                            return;
+                        }
                     }
                 }
             }

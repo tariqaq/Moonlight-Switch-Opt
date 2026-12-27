@@ -95,11 +95,17 @@ struct MoonlightInputManager {
     static MoonlightInputManager& instance(){static MoonlightInputManager i;return i;}
     void resetControllerState(){}
 };
+enum class StreamStatsMode : int { OFF = 0, COMPACT = 1, DETAILED = 2 };
+struct Settings {
+    static Settings& instance(){static Settings s;return s;}
+    StreamStatsMode stream_stats_mode() const { return StreamStatsMode::OFF; }
+};
 struct AVFrameHolder {
     static AVFrameHolder& instance(){static AVFrameHolder h;return h;}
     template<class F> void get(F fn,bool* consumed){
         AVFrame f;*consumed=true;fn(&f);
     }
+    void setTrackArrivals(bool){}
     void cleanup(){}
 };
 void LiStopConnection(){
@@ -171,6 +177,7 @@ int main() {
 CONTROLLERS = r"""
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -228,6 +235,7 @@ struct Settings {
     static Settings& instance() { static Settings settings; return settings; }
     float get_rumble_force() const { return 1.0f; }
     bool swap_joycon_stick_to_dpad() const { return false; }
+    bool zero_delay_combos() const { return false; }
     ControllerType controller_type() const { return ControllerType::XBOX; }
     const KeyComboOptions& overlay_options() const { static KeyComboOptions o; return o; }
     const KeyComboOptions& mouse_input_options() const { static KeyComboOptions o; return o; }
@@ -345,18 +353,19 @@ int main(){
 """
 
 FFMPEG = r"""
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <vector>
-#ifdef _WIN32
-namespace std {
-inline void* aligned_alloc(std::size_t, std::size_t size) { return std::malloc(size); }
-}
-#endif
 constexpr int DR_OK=0,DR_NEED_IDR=-1,AV_INPUT_BUFFER_PADDING_SIZE=64;
-struct AVFrame {};struct AVPacket {int64_t pts;};struct AVBufferRef {};struct AVCodec {};
+constexpr size_t kPacketPoolAlignment=64,kMaxPacketPoolSize=1024*1024;
+struct AVFrame {};struct AVPacket {int64_t pts;};
+struct AVBufferRef {uint8_t* data=nullptr;size_t size=0;};
+struct AVBufferPool {size_t size=0;};
+struct AVCodec {};
 struct AVCodecContext {};
 enum AVCodecID {AV_CODEC_ID_NONE};
 struct LENTRY {LENTRY* next;char* data;int length;};
@@ -366,10 +375,31 @@ struct DECODE_UNIT {
 };
 using PDECODE_UNIT=DECODE_UNIT*;
 static int decodedResult=1,decodeCalls=0,flushes=0,restarts=0;
+static int poolAllocCalls=0,directAllocCalls=0;
+static std::vector<char> lastDecodedBytes;
 static uint64_t nowUs=1000000;
 uint64_t LiGetMillis(){return nowUs/1000;}
 uint64_t LiGetMicroseconds(){return nowUs;}
 void avcodec_flush_buffers(AVCodecContext*){++flushes;}
+AVBufferPool* av_buffer_pool_init(size_t size, AVBufferRef*(*)(size_t)){
+    return new AVBufferPool{size};
+}
+void av_buffer_pool_uninit(AVBufferPool** pool){
+    if(pool&&*pool){delete *pool;*pool=nullptr;}
+}
+AVBufferRef* av_buffer_alloc(size_t size){
+    ++directAllocCalls;
+    auto* data=static_cast<uint8_t*>(std::malloc(size));
+    return data?new AVBufferRef{data,size}:nullptr;
+}
+AVBufferRef* av_buffer_pool_get(AVBufferPool* pool){
+    ++poolAllocCalls;
+    auto* data=static_cast<uint8_t*>(std::malloc(pool->size));
+    return data?new AVBufferRef{data,pool->size}:nullptr;
+}
+void av_buffer_unref(AVBufferRef** buf){
+    if(buf&&*buf){std::free((*buf)->data);delete *buf;*buf=nullptr;}
+}
 struct MoonlightSession {static void requestRestart(){++restarts;}};
 namespace brls {struct Logger {
     template<class... T> static void info(T...){}
@@ -379,31 +409,47 @@ namespace brls {struct Logger {
 
 FFMPEG_SCENARIOS = r"""
 FFmpegVideoDecoder::FFmpegVideoDecoder(){
-    m_decoder_ready=true;m_stream_fps=60;
+    m_decoder_ready=true;m_stream_fps=60;m_frame_duration_ms=1000/60;
     static AVCodecContext context;m_decoder_context=&context;
     static AVPacket packet;m_packet=&packet;
+    m_packet_pool_size=256*1024+AV_INPUT_BUFFER_PADDING_SIZE;
+    m_packet_pool=av_buffer_pool_init(m_packet_pool_size,nullptr);
 }
-FFmpegVideoDecoder::~FFmpegVideoDecoder(){free(m_ffmpeg_buffer);}
+FFmpegVideoDecoder::~FFmpegVideoDecoder(){av_buffer_pool_uninit(&m_packet_pool);}
 int FFmpegVideoDecoder::setup(int,int,int,int,void*,int){return 0;}
 void FFmpegVideoDecoder::cleanup(){}
 int FFmpegVideoDecoder::capabilities()const{return 0;}
-VideoDecodeStats* FFmpegVideoDecoder::video_decode_stats(){return &m_video_decode_stats_cache;}
-int FFmpegVideoDecoder::decode(char* data,int length){
+VideoDecodeStats* FFmpegVideoDecoder::video_decode_stats(){return &m_video_decode_stats_snapshot;}
+int FFmpegVideoDecoder::decode(AVBufferRef* buf,int length,int64_t){
     ++decodeCalls;nowUs+=250;
-    for(int i=0;i<AV_INPUT_BUFFER_PADDING_SIZE;++i)assert(data[length+i]==0);
+    for(int i=0;i<AV_INPUT_BUFFER_PADDING_SIZE;++i)assert(buf->data[length+i]==0);
+    lastDecodedBytes.assign(reinterpret_cast<const char*>(buf->data),
+                            reinterpret_cast<const char*>(buf->data)+length);
+    av_buffer_unref(&buf);
     return decodedResult;
 }
 int main(){
     FFmpegVideoDecoder d;
     assert(d.submit_decode_unit(nullptr)==DR_NEED_IDR);
+    // 800 KB frame grows pool clamped to kMaxPacketPoolSize (1 MB).
+    std::vector<char> midBytes(800*1024,21);
+    LENTRY midEntry{nullptr,midBytes.data(),int(midBytes.size())};
+    DECODE_UNIT midUnit{midEntry.length,&midEntry,1,LiGetMicroseconds(),0};
+    assert(d.submit_decode_unit(&midUnit)==DR_OK&&decodeCalls==1);
+    assert(d.m_packet_pool_size==kMaxPacketPoolSize);
+    assert(poolAllocCalls==1&&directAllocCalls==0);
+    assert(lastDecodedBytes==midBytes);
+
+    // 2 MB IDR spike uses direct av_buffer_alloc without growing pool past 1 MB.
     std::vector<char> bytes(2*1024*1024,42);
     LENTRY entry{nullptr,bytes.data(),int(bytes.size())};
-    DECODE_UNIT unit{entry.length,&entry,1,LiGetMicroseconds(),0};
-    assert(d.submit_decode_unit(&unit)==DR_OK&&decodeCalls==1);
-    assert(d.m_ffmpeg_buffer_capacity>=bytes.size());
-    assert(std::memcmp(d.m_ffmpeg_buffer,bytes.data(),bytes.size())==0);
-    entry.length++;assert(d.submit_decode_unit(&unit)==DR_NEED_IDR&&decodeCalls==1);
-    entry.length-=2;assert(d.submit_decode_unit(&unit)==DR_NEED_IDR&&decodeCalls==1);
+    DECODE_UNIT unit{entry.length,&entry,2,LiGetMicroseconds(),0};
+    assert(d.submit_decode_unit(&unit)==DR_OK&&decodeCalls==2);
+    assert(d.m_packet_pool_size==kMaxPacketPoolSize);
+    assert(directAllocCalls==1);
+    assert(lastDecodedBytes==bytes);
+    entry.length++;assert(d.submit_decode_unit(&unit)==DR_NEED_IDR&&decodeCalls==2);
+    entry.length-=2;assert(d.submit_decode_unit(&unit)==DR_NEED_IDR&&decodeCalls==2);
     entry.length++;decodedResult=-1;
     for(int i=0;i<9;++i){++unit.frameNumber;assert(d.submit_decode_unit(&unit)==DR_NEED_IDR);}
     assert(flushes==9&&restarts==0);++unit.frameNumber;

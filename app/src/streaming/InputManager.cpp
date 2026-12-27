@@ -69,6 +69,8 @@ MoonlightInputManager::MoonlightInputManager() {
 
             int vkKey = MoonlightInputManager::glfwKeyToVKKey(state.key);
             if (vkKey == 0) return;
+            if (vkKey > 0 && vkKey < static_cast<int>(pressedVkKeys.size()))
+                pressedVkKeys.set(static_cast<size_t>(vkKey), state.pressed);
             char modifiers = state.mods;
             LiSendKeyboardEvent(vkKey,
                                 state.pressed ? KEY_ACTION_DOWN : KEY_ACTION_UP,
@@ -385,11 +387,14 @@ void MoonlightInputManager::dropInput() {
     }
     activeTouchCount = 0;
 
-    // Drop keyboard state
-    for (int i = BRLS_KBD_KEY_SPACE; i < BrlsKeyboardScancode::BRLS_KBD_KEY_LAST; i++) {
-        short vkKey = MoonlightInputManager::glfwKeyToVKKey((BrlsKeyboardScancode)i);
-        if (vkKey != 0)
-            LiSendKeyboardEvent(vkKey, KEY_ACTION_UP, 0);
+    // Drop keyboard state (only release keys that are currently held)
+    if (pressedVkKeys.any()) {
+        for (size_t vk = 0; vk < pressedVkKeys.size(); vk++) {
+            if (pressedVkKeys.test(vk)) {
+                LiSendKeyboardEvent(static_cast<short>(vk), KEY_ACTION_UP, 0);
+            }
+        }
+        pressedVkKeys.reset();
     }
 
     inputDropped = res;
@@ -668,20 +673,22 @@ void MoonlightInputManager::handleControllers(bool specialKey) {
         Settings::instance().swap_joycon_stick_to_dpad());
 
     uint32_t comboMasks[3] = {0, 0, 0};
-    const KeyComboOptions* combos[3] = {
-        &Settings::instance().overlay_options(),
-        &Settings::instance().mouse_input_options(),
-        &Settings::instance().disconnect_options(),
-    };
     bool anyMultiButtonCombo = false;
-    for (int i = 0; i < 3; i++) {
-        uint32_t combo = 0;
-        for (auto button : combos[i]->buttons)
-            combo |= 1U << button;
-        // A single button is the whole combo, so it is left to the host.
-        if ((combo & (combo - 1)) != 0) {
-            comboMasks[i] = combo;
-            anyMultiButtonCombo = true;
+    if (!Settings::instance().zero_delay_combos()) {
+        const KeyComboOptions* combos[3] = {
+            &Settings::instance().overlay_options(),
+            &Settings::instance().mouse_input_options(),
+            &Settings::instance().disconnect_options(),
+        };
+        for (int i = 0; i < 3; i++) {
+            uint32_t combo = 0;
+            for (auto button : combos[i]->buttons)
+                combo |= 1U << button;
+            // A single button is the whole combo, so it is left to the host.
+            if ((combo & (combo - 1)) != 0) {
+                comboMasks[i] = combo;
+                anyMultiButtonCombo = true;
+            }
         }
     }
     const auto now = anyMultiButtonCombo

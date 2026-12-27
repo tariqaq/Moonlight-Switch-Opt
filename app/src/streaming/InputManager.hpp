@@ -12,6 +12,7 @@
 #include <borealis.hpp>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <mutex>
 #include <optional>
@@ -121,6 +122,7 @@ class MoonlightInputManager : public Singleton<MoonlightInputManager> {
     std::chrono::steady_clock::time_point lastDesktopScrollEvent;
     bool inputDropped = false;
     bool inputEnabled = true;
+    std::bitset<256> pressedVkKeys;
     std::atomic<bool> resetControllers = true;
     short announcedControllers = 0;
 

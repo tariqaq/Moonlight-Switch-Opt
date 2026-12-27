@@ -141,6 +141,9 @@
             <brls:BooleanCell
                 id="swap_stick_to_dpad"/>
 
+            <brls:BooleanCell
+                id="zero_delay_combos"/>
+
             <brls:Header
                 title="@i18n/settings/guide_key"
                 paddingTop="60"/>

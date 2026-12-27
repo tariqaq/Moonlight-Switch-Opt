@@ -111,6 +111,7 @@ static const size_t SWITCH_AXIS_MAPPING[_AXES_MAX] = {
 
 SwitchInputManager::SwitchInputManager()
 {
+    ueventCreate(&this->system_button_stop_evt, false);
     this->system_button_thread = std::jthread(&SwitchInputManager::system_button_thread_fn, this);
 
     padConfigureInput(GAMEPADS_MAX, HidNpadStyleSet_NpadStandard);
@@ -149,6 +150,7 @@ SwitchInputManager::SwitchInputManager()
 SwitchInputManager::~SwitchInputManager()
 {
     this->system_button_thread.request_stop();
+    ueventSignal(&this->system_button_stop_evt);
     if (this->system_button_thread.joinable())
         this->system_button_thread.join();
 
@@ -588,8 +590,10 @@ void SwitchInputManager::handleMouse()
 {
     if (currentMouseState.attributes & HidMouseAttribute_IsConnected)
     {
-        getMouseCusorOffsetChanged()->fire(Point(currentMouseState.delta_x, currentMouseState.delta_y));
-        getMouseScrollOffsetChanged()->fire(Point(currentMouseState.wheel_delta_x, currentMouseState.wheel_delta_y));
+        if (currentMouseState.delta_x != 0 || currentMouseState.delta_y != 0)
+            getMouseCusorOffsetChanged()->fire(Point(currentMouseState.delta_x, currentMouseState.delta_y));
+        if (currentMouseState.wheel_delta_x != 0 || currentMouseState.wheel_delta_y != 0)
+            getMouseScrollOffsetChanged()->fire(Point(currentMouseState.wheel_delta_x, currentMouseState.wheel_delta_y));
     }
 }
 
@@ -978,13 +982,20 @@ void SwitchInputManager::refreshHalfJoyConClaims()
             if (side != HalfJoyConSide::NONE)
                 claims = halfJoyConSystemClaims(halfMappings[side == HalfJoyConSide::LEFT ? 0 : 1], side);
         }
-        if (halfSystemClaims[i].exchange(claims) != claims)
+        if (halfSystemClaims[i].load(std::memory_order_relaxed) != claims)
+        {
+            halfSystemClaims[i].store(claims, std::memory_order_release);
             Logger::info("HALF_JOYCON: pad={} claims=0x{:x}", i, claims);
+        }
         combined |= claims;
     }
-    halfAnyClaims = combined;
+    if (halfAnyClaims.load(std::memory_order_relaxed) != combined)
+        halfAnyClaims.store(combined, std::memory_order_release);
     for (size_t button = 0; button < candidates.size(); ++button)
-        halfSourceCandidates[button] = candidates[button];
+    {
+        if (halfSourceCandidates[button].load(std::memory_order_relaxed) != candidates[button])
+            halfSourceCandidates[button].store(candidates[button], std::memory_order_release);
+    }
 }
 
 void SwitchInputManager::applyHalfMapping(ControllerState* state, PadState* pad, u64 buttons)
@@ -1025,12 +1036,12 @@ void SwitchInputManager::processSystemButtonEvent(::Event* event, int button)
     int owner             = systemButtonOwners[button];
     if (!wasPressed)
     {
-        if (mode->load() == ButtonOverrideMode::NONE && !(halfAnyClaims.load() & (1U << button)))
+        if (mode->load() == ButtonOverrideMode::NONE && !(halfAnyClaims.load(std::memory_order_acquire) & (1U << button)))
             return;
         u32 active               = 0;
         const Result result      = hidsysGetLastActiveNpad(&active);
         owner                    = R_SUCCEEDED(result) ? static_cast<int>(active) : -1;
-        const u64 candidates     = halfSourceCandidates[button];
+        const u64 candidates     = halfSourceCandidates[button].load(std::memory_order_acquire);
         const bool possibleOwner = owner >= 0 && owner < 64 && (candidates & (1ULL << owner));
         if (halfMappingEnabled && (R_FAILED(result) || !possibleOwner))
         {
@@ -1046,7 +1057,7 @@ void SwitchInputManager::processSystemButtonEvent(::Event* event, int button)
                     }
         }
         halfConsumed = halfMappingEnabled && owner >= 0 && owner < GAMEPADS_MAX
-            && (halfSystemClaims[owner].load() & (1U << button));
+            && (halfSystemClaims[owner].load(std::memory_order_acquire) & (1U << button));
     }
     if (!halfConsumed && mode->load() == ButtonOverrideMode::NONE)
         return;
@@ -1060,7 +1071,7 @@ void SwitchInputManager::processSystemButtonEvent(::Event* event, int button)
 
 void SwitchInputManager::system_button_thread_fn(std::stop_token token)
 {
-    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2C);
     NXEvent screenshot_evt = { };
     if (auto rc = hidsysAcquireCaptureButtonEventHandle(&screenshot_evt, false); R_FAILED(rc))
     {
@@ -1095,18 +1106,17 @@ void SwitchInputManager::system_button_thread_fn(std::stop_token token)
         const Waiter events[] = {
             waiterForEvent(&screenshot_evt),
             waiterForEvent(&home_evt),
+            waiterForUEvent(&this->system_button_stop_evt),
 #ifdef __SWITCH2__
             waiterForEvent(&chat_evt),
 #endif
         };
 #ifdef __SWITCH2__
-        const int eventCount = hasChatEvent ? 3 : 2;
+        const int eventCount = hasChatEvent ? 4 : 3;
 #else
-        const int eventCount = 2;
+        const int eventCount = 3;
 #endif
-        const Result rc = waitObjects(&idx, events, eventCount, std::chrono::nanoseconds(250ms).count());
-        if (rc == KERNELRESULT(TimedOut))
-            continue;
+        const Result rc = waitObjects(&idx, events, eventCount, UINT64_MAX);
         if (R_FAILED(rc))
         {
             Logger::warning("System button event wait failed: 0x{:x}", rc);
@@ -1116,8 +1126,10 @@ void SwitchInputManager::system_button_thread_fn(std::stop_token token)
             processSystemButtonEvent(&screenshot_evt, 0);
         else if (idx == 1)
             processSystemButtonEvent(&home_evt, 1);
-#ifdef __SWITCH2__
         else if (idx == 2)
+            break;
+#ifdef __SWITCH2__
+        else if (idx == 3)
             processSystemButtonEvent(&chat_evt, 2);
 #endif
     }

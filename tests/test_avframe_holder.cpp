@@ -526,6 +526,96 @@ static void testStatsSnapshot() {
     assert(g_activeRefs.load() == 0);
 }
 
+static void testVsyncSlipDetectedAfterJitCatch() {
+    AVFrameQueue q;
+    q.configure(1, 60, true);
+
+    // Seed bufferFrame.
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 100);
+    assert(q.pushTransferred(f1));
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 100);
+
+    // Trigger a ~3.5 ms JIT catch on empty queue.
+    std::atomic<bool> startProducer{false};
+    std::thread producer([&]() {
+        while (!startProducer.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        const auto d =
+            std::chrono::steady_clock::now() + std::chrono::microseconds(3500);
+        while (std::chrono::steady_clock::now() < d) {
+            std::this_thread::yield();
+        }
+        AVFrame* f2 = q.acquireWriteFrame();
+        markDecoded(f2, 200);
+        assert(q.pushTransferred(f2));
+    });
+
+    startProducer.store(true, std::memory_order_release);
+    out = q.pop(&consumed);
+    producer.join();
+    assert(out != nullptr && consumed && out->pts == 200);
+    assert(q.getJitCatchStat() == 1);
+    assert(q.getVsyncSlipStat() == 0);
+
+    // Wait 16.5 ms after pop() exit -> ~20 ms since previous pop() entry (>18 ms),
+    // but <18 ms since pop() exit. With entry-based lastLowLatencyPop, this must
+    // be detected as a VSync slip and skip the 5 ms JIT wait.
+    const auto slipWait =
+        std::chrono::steady_clock::now() + std::chrono::microseconds(16500);
+    while (std::chrono::steady_clock::now() < slipWait) {
+        std::this_thread::yield();
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    out = q.pop(&consumed);
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    assert(out != nullptr && !consumed && out->pts == 200);
+    assert(q.getVsyncSlipStat() == 1);
+    assert(elapsed < std::chrono::milliseconds(3));
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
+static void testThirtyFpsSkipsSupersedeWait() {
+    AVFrameQueue q;
+    q.configure(1, 30, true);
+
+    // Seed bufferFrame.
+    AVFrame* f1 = q.acquireWriteFrame();
+    markDecoded(f1, 100);
+    assert(q.pushTransferred(f1));
+    bool consumed = false;
+    AVFrame* out = q.pop(&consumed);
+    assert(out != nullptr && consumed && out->pts == 100);
+
+    // Push a frame and let it age 14 ms (>= 12 ms threshold, but < 18 ms VSync slip).
+    AVFrame* f2 = q.acquireWriteFrame();
+    markDecoded(f2, 200);
+    assert(q.pushTransferred(f2));
+    const auto ageDeadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(14);
+    while (std::chrono::steady_clock::now() < ageDeadline) {
+        std::this_thread::yield();
+    }
+
+    // At 30 FPS, the 2.5 ms stale-frame supersede wait must be skipped.
+    const auto t0 = std::chrono::steady_clock::now();
+    out = q.pop(&consumed);
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    assert(out != nullptr && consumed && out->pts == 200);
+    assert(elapsed < std::chrono::milliseconds(2));
+
+    q.cleanup();
+    assert(g_liveFrames.load() == 0);
+    assert(g_activeRefs.load() == 0);
+}
+
 int main() {
     testUltraLowLatencyBurstAndImmediatePresent();
     testUltraLowLatencyNonTransferPush();
@@ -536,6 +626,8 @@ int main() {
     testUltraLowLatencyJitMicroWait();
     testUltraLowLatencyVsyncOffFrameDriven();
     testStatsSnapshot();
+    testVsyncSlipDetectedAfterJitCatch();
+    testThirtyFpsSkipsSupersedeWait();
     std::printf("test_avframe_holder: all tests passed\n");
     return 0;
 }

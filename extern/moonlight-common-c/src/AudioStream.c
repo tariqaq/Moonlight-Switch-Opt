@@ -43,6 +43,10 @@ static PQUEUED_AUDIO_PACKET allocateAudioPacket(void) {
     return (PQUEUED_AUDIO_PACKET)videoSlabPoolAlloc(&audioPacketPool, sizeof(QUEUED_AUDIO_PACKET));
 }
 
+static void* allocateAudioPacketSized(size_t size) {
+    return videoSlabPoolAlloc(&audioPacketPool, size);
+}
+
 static void freeAudioPacket(void* ptr) {
     videoSlabPoolFree(&audioPacketPool, ptr);
 }
@@ -380,7 +384,7 @@ static void AudioReceiveThreadProc(void* context) {
                 // If packets are ready, pull them and send them to the decoder
                 uint16_t length;
                 PQUEUED_AUDIO_PACKET queuedPacket;
-                while ((queuedPacket = (PQUEUED_AUDIO_PACKET)RtpaGetQueuedPacket(&rtpAudioQueue, sizeof(QUEUED_AUDIO_PACKET_HEADER), &length)) != NULL) {
+                while ((queuedPacket = (PQUEUED_AUDIO_PACKET)RtpaGetQueuedPacketAlloc(&rtpAudioQueue, sizeof(QUEUED_AUDIO_PACKET_HEADER), &length, allocateAudioPacketSized)) != NULL) {
                     // Populate header data (not preserved in queued packets)
                     queuedPacket->header.size = length;
 
